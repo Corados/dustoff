@@ -1,0 +1,186 @@
+import CoreServices
+import Darwin
+import Foundation
+
+enum AppInventory {
+    /// ~/Library에서 앱이 자기 파일을 두는 곳. 이 밖의 Library 경로는 찾지도 옮기지도 않는다.
+    static let domains = ["Caches", "Application Support", "Containers", "Group Containers",
+                          "Preferences", "Logs", "Saved Application State"]
+
+    /// Nested install directories are common, but helpers inside an app belong to its bundle.
+    static func urls(roots: [URL], issue: (String) -> Void) -> [URL] {
+        var apps = Set<URL>()
+        let keys: [URLResourceKey] = [.isDirectoryKey, .isSymbolicLinkKey, .isPackageKey]
+        var pending = roots.filter { kind($0, issue: issue) == S_IFDIR }
+        while !Task.isCancelled, let directory = pending.popLast() {
+            do {
+                let children = try FileManager.default.contentsOfDirectory(
+                    at: directory, includingPropertiesForKeys: keys, options: [.skipsHiddenFiles])
+                for url in children {
+                    do {
+                        let info = try url.resourceValues(forKeys: Set(keys))
+                        guard info.isSymbolicLink != true, info.isDirectory == true else { continue }
+                        if url.pathExtension.lowercased() == "app" {
+                            apps.insert(url.standardizedFileURL)
+                        } else if info.isPackage != true {
+                            pending.append(url)
+                        }
+                    } catch { issue(url.path) }
+                }
+            } catch { issue(directory.path) }
+        }
+        return apps.sorted { $0.path < $1.path }
+    }
+
+    /// 앱의 번들 ID를 디스크에서 바로 읽는다. `Bundle`은 한 번 읽은 값을 기억하므로,
+    /// 스캔한 뒤 앱이 바뀌었는지 다시 확인하는 데는 쓸 수 없다.
+    static func identifier(_ app: URL) -> String? {
+        (CFBundleCopyInfoDictionaryInDirectory(app as CFURL) as? [String: Any])?["CFBundleIdentifier"] as? String
+    }
+
+    /// Spotlight가 아는 모든 앱의 번들 ID. 검색에서 제외한 폴더나 색인이 꺼진 볼륨의 앱은 빠질 수 있다.
+    static func indexedIdentifiers() -> Set<String> {
+        let search = "kMDItemContentType == 'com.apple.application-bundle'" as CFString
+        guard let query = MDQueryCreate(nil, search, nil, nil),
+              MDQueryExecute(query, CFOptionFlags(kMDQuerySynchronous.rawValue)) else { return [] }
+        var ids = Set<String>()
+        for index in 0..<MDQueryGetResultCount(query) {
+            guard let pointer = MDQueryGetResultAtIndex(query, index) else { continue }
+            let item = Unmanaged<MDItem>.fromOpaque(pointer).takeUnretainedValue()
+            if let id = MDItemCopyAttribute(item, kMDItemCFBundleIdentifier) as? String { ids.insert(id) }
+        }
+        return ids
+    }
+
+    static func paths(for app: URL, library: URL, issue: (String) -> Void) -> [PathEntry] {
+        guard kind(app, issue: issue) == S_IFDIR,
+              let bundleEntry = measure(app, issue: issue) else { return [] }
+        var result = [bundleEntry]
+        guard kind(library, issue: issue) == S_IFDIR else { return result }
+        let bundle = Bundle(url: app)
+        let identifier = bundle?.bundleIdentifier.flatMap(safeComponent)
+        let names = Set([app.deletingPathExtension().lastPathComponent,
+                         bundle?.object(forInfoDictionaryKey: "CFBundleName") as? String,
+                         bundle?.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String]
+            .compactMap { $0.flatMap(safeComponent)?.lowercased() })
+        let nameOnly = "이름만 일치"
+        let shared = "다른 앱과 공유될 수 있음"
+        // 번들 ID가 정확히 맞아도 문서나 데이터베이스가 들어 있을 수 있는 곳이다.
+        let data = "앱 데이터일 수 있음"
+        func append(_ url: URL, caution: String?) {
+            guard !Task.isCancelled, let type = kind(url, issue: issue),
+                  type == S_IFREG || type == S_IFDIR,
+                  var entry = measure(url, issue: issue) else { return }
+            entry.caution = caution
+            result.append(entry)
+        }
+
+        for domain in domains where !Task.isCancelled {
+            let directory = library.appendingPathComponent(domain)
+            guard kind(directory, issue: issue) == S_IFDIR else { continue }
+            for entry in children(of: directory, issue: issue) {
+                let suffix = domain == "Preferences" ? ".plist" : domain == "Saved Application State" ? ".savedstate" : ""
+                let filename = entry.lastPathComponent.lowercased()
+                guard filename.hasSuffix(suffix) else { continue }
+                let stem = String(filename.dropLast(suffix.count))
+                let id = identifier?.lowercased()
+                if stem == id {
+                    append(entry, caution: domain == "Group Containers" ? shared
+                        : domain == "Application Support" || domain == "Containers" ? data : nil)
+                } else if domain == "Group Containers", let id, stem.hasSuffix("." + id) {
+                    append(entry, caution: shared)
+                } else if names.contains(stem) {
+                    append(entry, caution: nameOnly)
+                } else if ["Application Support", "Caches", "Logs"].contains(domain),
+                          let rule = ideDirectory(for: identifier), stem == rule.vendor,
+                          kind(entry, issue: issue) == S_IFDIR {
+                    for child in children(of: entry, issue: issue) {
+                        if child.lastPathComponent.range(of: rule.pattern, options: .regularExpression) != nil {
+                            append(child, caution: nameOnly)
+                        }
+                    }
+                }
+            }
+        }
+        return result
+    }
+
+    static func children(of url: URL, issue: (String) -> Void) -> [URL] {
+        do {
+            return try FileManager.default.contentsOfDirectory(at: url, includingPropertiesForKeys: nil)
+        } catch { issue(url.path); return [] }
+    }
+
+    private static func safeComponent(_ value: String) -> String? {
+        value.isEmpty || value == "." || value == ".." || value.contains("/") ? nil : value
+    }
+
+    private static func ideDirectory(for identifier: String?) -> (vendor: String, pattern: String)? {
+        switch identifier?.lowercased() {
+        case "com.google.android.studio":
+            ("google", #"^AndroidStudio(?:Preview)?[0-9]+(?:\.[0-9]+)*$"#)
+        case "com.jetbrains.intellij":
+            ("jetbrains", #"^IntelliJIdea[0-9]+(?:\.[0-9]+)*$"#)
+        case "com.jetbrains.intellij.ce":
+            ("jetbrains", #"^IdeaIC[0-9]+(?:\.[0-9]+)*$"#)
+        default: nil
+        }
+    }
+
+    static func kind(_ url: URL, issue: (String) -> Void) -> mode_t? {
+        var info = stat()
+        guard lstat(url.path, &info) == 0 else {
+            if errno != ENOENT { issue(url.path) }
+            return nil
+        }
+        return info.st_mode & S_IFMT
+    }
+
+    /// Physical traversal counts allocated 512-byte blocks once per inode on this volume.
+    static func measure(_ url: URL, issue: (String) -> Void) -> PathEntry? {
+        let name = strdup(url.path)
+        defer { free(name) }
+        var paths = [name, nil]
+        guard let tree = fts_open(&paths, FTS_PHYSICAL | FTS_NOCHDIR | FTS_XDEV, nil) else {
+            issue(url.path)
+            return nil
+        }
+        defer { fts_close(tree) }
+        var bytes: Int64 = 0
+        var linkedBytes: Int64 = 0
+        var newest: Date?
+        var hardLinks = Set<ino_t>()
+        while !Task.isCancelled {
+            errno = 0
+            guard let node = fts_read(tree)?.pointee else {
+                if errno == 0 {
+                    let path = url.standardizedFileURL.path
+                    return PathEntry(path: path, bytes: bytes, fileID: FileID(path), modified: newest, linkedBytes: linkedBytes)
+                }
+                issue(url.path)
+                return nil
+            }
+            switch Int32(node.fts_info) {
+            case FTS_D, FTS_DC:
+                continue
+            case FTS_DNR, FTS_ERR, FTS_NS:
+                issue(String(cString: node.fts_path))
+                return nil
+            default:
+                let info = node.fts_statp.pointee
+                if info.st_mode & S_IFMT != S_IFDIR {
+                    let time = info.st_mtimespec
+                    let modified = Date(timeIntervalSince1970: Double(time.tv_sec) + Double(time.tv_nsec) / 1e9)
+                    if newest.map({ modified > $0 }) ?? true { newest = modified }
+                }
+                if info.st_mode & S_IFMT != S_IFDIR, info.st_nlink > 1,
+                   !hardLinks.insert(info.st_ino).inserted {
+                    linkedBytes += info.st_blocks * 512
+                    continue
+                }
+                bytes += info.st_blocks * 512
+            }
+        }
+        return nil
+    }
+}
