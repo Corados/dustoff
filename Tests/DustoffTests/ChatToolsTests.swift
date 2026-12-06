@@ -403,12 +403,12 @@ import XCTest
         let selection = try await call("get_selection")
         let chosen = try XCTUnwrap(selection["paths"] as? [[String: Any]])
         XCTAssertEqual(chosen.map { $0["path"] as? String }, ["~/Applications/Tool.app", "~/Library/Caches/com.example.tool"])
-        XCTAssertEqual(chosen.map { $0["ticked_by"] as? String }, ["you", "you"])
+        XCTAssertEqual(chosen.map { $0["ticked_by"] as? String }, ["assistant", "assistant"])
         XCTAssertEqual(selection["size_bytes"] as? Int, Int(model.selectedBytes))
 
         model.personSet(cache, in: app, to: true)
         let after = try await call("get_selection")
-        XCTAssertEqual((after["paths"] as? [[String: Any]])?.map { $0["ticked_by"] as? String }, ["you", "person"])
+        XCTAssertEqual((after["paths"] as? [[String: Any]])?.map { $0["ticked_by"] as? String }, ["assistant", "user"])
         let untick = try await call("select", ["path_ids": ids, "ticked": false])
         XCTAssertEqual((untick["results"] as? [[String: Any]])?.map { $0["ticked"] as? Bool }, [false, nil, nil],
                        "사람이 고른 경로는 AI가 풀지 못한다")

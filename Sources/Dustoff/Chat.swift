@@ -349,7 +349,7 @@ extension Chat {
         Tick a path only after the person has agreed, in this conversation, to that specific item. Agreement to one item \
         does not carry over to the next. If "yes" could refer to several options, ask which path they mean before calling \
         select. Inspect its results for refusals and report only what was actually ticked. Read get_selection when asked \
-        what is selected or before summarizing a review. Selected bytes are not freed bytes. After ticking, say what you \
+        what is selected or before summarizing a review. Use ticked_by exactly: assistant means the AI ticked it, user means the person ticked it. Selected bytes are not freed bytes. After ticking, say what you \
         ticked and how large it is. The first time, also tell \
         them that nothing moves until they press "휴지통으로 이동…".
 

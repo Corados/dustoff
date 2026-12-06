@@ -83,7 +83,7 @@ import Foundation
                 ], run: guarded(show)),
             ChatTool(
                 name: "get_selection",
-                description: "List the paths that are ticked right now, who ticked each one (you or the person), and their total size. pending_files are shown on the left but not ticked.",
+                description: "List the paths that are ticked right now, who ticked each one (assistant or user), and their total size. pending_files are shown on the left but not ticked.",
                 inputSchema: ["type": "object", "properties": [String: Any](), "additionalProperties": false],
                 run: guarded { [self] _ in selection() }),
         ]
@@ -210,7 +210,7 @@ import Foundation
         json([
             "paths": model.selectedEntries.map { entry in
                 ["id": pathID(entry.path), "path": shown(entry.path), "size": sizeText(entry.bytes),
-                 "ticked_by": model.assistantPicks.contains(entry.path) ? "you" : "person"]
+                 "ticked_by": model.assistantPicks.contains(entry.path) ? "assistant" : "user"]
             },
             "pending_files": model.pendingFiles.map { ["id": pathID($0.id), "path": shown($0.id)] },
             "size": sizeText(model.selectedBytes), "size_bytes": model.selectedBytes,

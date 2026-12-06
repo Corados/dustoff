@@ -96,6 +96,12 @@ import XCTest
         print("Second actual \(selected.title) reply: " + second)
         XCTAssertNotNil(second.range(of: "[가-힣]", options: .regularExpression))
         XCTAssertEqual(model.assistantPicks, ["/Applications/Sample Ink.app"])
+        chat.send("What is checked, and who checked it? Use “assistant” or “user” for the person who checked it. Give the path and size.")
+        let checked = try await reply()
+        print("Selection ownership confirmed: " + checked)
+        XCTAssertTrue(checked.localizedCaseInsensitiveContains("assistant"), checked)
+        XCTAssertFalse(checked.contains("\\/"), checked)
+        XCTAssertTrue(checked.contains("/Applications/Sample Ink.app"), checked)
         XCTAssertNil(model.lastMove)
     }
 }

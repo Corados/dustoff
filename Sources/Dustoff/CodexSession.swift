@@ -112,7 +112,7 @@ import NaturalLanguage
                     try Task.checkCancellation()
                     var request: [String: Any] = ["transcript": history, "conversation_language": inputLanguage == .english ? "English" : "Korean"]
                     if let languageCorrection { request["reply_to_revise"] = languageCorrection }
-                    let input = try JSONSerialization.data(withJSONObject: request)
+                    let input = try JSONSerialization.data(withJSONObject: request, options: .withoutEscapingSlashes)
                     let result = try await LocalCLI.run(executable, arguments: try arguments(), directory: directory, input: input)
                     try Task.checkCancellation()
                     let next = try Self.decision(from: result)
