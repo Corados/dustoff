@@ -28,47 +28,31 @@ struct DustoffApp: App {
     @NSApplicationDelegateAdaptor private var delegate: AppDelegate
     @State private var model: Model
     @State private var chat: Chat
-    @State private var card: CardSession?
-    @State private var volumes = StorageVolume.mounted()
-
-    private struct CardSession {
-        let model: Model
-        let chat: Chat
-    }
-
-    private func useVolume(_ volume: StorageVolume?) {
-        if card?.model.volume == volume { return }
-        card?.chat.reset()
-        if let volume {
-            let model = Model(volume: volume)
-            card = CardSession(model: model, chat: Chat(model: model, home: volume.url.path))
-        } else { card = nil }
-    }
-
-    private func refreshVolumes() {
-        volumes = StorageVolume.mounted()
-        if let volume = card?.model.volume, !volumes.contains(volume) { useVolume(nil) }
-    }
-
     init() {
-        let model = Model()
+        let model = Model(preparingLaunch: true)
         _model = State(initialValue: model)
         _chat = State(initialValue: Chat(model: model))
     }
 
     var body: some Scene {
         Window("Dustoff", id: "main") {
-            let active = card?.model ?? model
-            let conversation = card?.chat ?? chat
-            RootView(model: active, chat: conversation, showingChat: conversation.phase != .idle || CommandLine.arguments.contains("--chat"),
-                     volumes: volumes, changeVolume: useVolume)
-                .id(active.volume)
-                .task(id: active.volume.map { "\($0.hashValue)/\(active.inventoryKey)" }) {
-                    if active.volume != nil { await active.scanAll() }
+            RootView(model: model, chat: chat, showingChat: chat.phase != .idle || CommandLine.arguments.contains("--chat"))
+                .onChange(of: model.folderAccess.configured, initial: true) {
+                    Task { await model.scanReadyAtLaunch() }
                 }
-                .task(id: model.inventoryKey) { await model.scanAll() }
-                .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didMountNotification)) { _ in refreshVolumes() }
-                .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didUnmountNotification)) { _ in refreshVolumes() }
+                .onChange(of: model.isConfirming) {
+                    if !model.isConfirming { Task { await model.scanReadyAtLaunch() } }
+                }
+                .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didMountNotification)) { _ in
+                    guard model.folderAccess.configured else { return }
+                    model.folderAccess.restore()
+                    model.updateVolumes(StorageVolume.mounted())
+                }
+                .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didUnmountNotification)) { note in
+                    guard model.folderAccess.configured else { return }
+                    if let url = note.userInfo?[NSWorkspace.volumeURLUserInfoKey] as? URL { model.folderAccess.release(on: url) }
+                    model.updateVolumes(StorageVolume.mounted())
+                }
                 .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didActivateApplicationNotification)) { note in
                     guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
                           app.activationPolicy == .regular, let url = app.bundleURL else { return }
@@ -185,13 +169,11 @@ final class MemoryDefaults: UserDefaults {
             // 홈 폴더를 훑는 중: 아직 결과가 없다.
             model.category = .folders
             model.items.removeAll { $0.category == .folders || $0.category == .files }
-            model.isScanning = true
-            model.progress = ScanProgress(done: 5, total: 14, current: "Desktop", visited: 182_340)
+            model.activeScans[.folders] = .init(progress: ScanProgress(done: 5, total: 14, current: "Desktop", visited: 182_340))
         case .scanningApps:
             // 앱을 하나씩 확인하는 중: 찾은 것부터 목록에 채워진다.
             model.items = Array(model.items.filter { $0.category == .apps }.prefix(4))
-            model.isScanning = true
-            model.progress = ScanProgress(done: 23, total: 78, current: "Google Chrome")
+            model.activeScans[.apps] = .init(progress: ScanProgress(done: 23, total: 78, current: "Google Chrome"))
         case .shown:
             model.showAllApps = true
         case .apps, .confirm:

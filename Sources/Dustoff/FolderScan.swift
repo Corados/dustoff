@@ -10,6 +10,7 @@ struct ScanProgress: Equatable {
     var current: String
     /// 지금까지 확인한 파일과 폴더 수.
     var visited = 0
+    var fraction: Double? { total > 0 ? min(1, max(0, Double(done) / Double(total))) : nil }
 }
 
 enum FolderScan {
@@ -43,6 +44,7 @@ enum FolderScan {
     /// 스캔과 같은 규칙으로 한 곳만 다시 훑는다. 옮기기 직전에 스캔 때와 달라졌는지 확인하는 데 쓴다.
     /// 통째로 옮기면 안 되는 것(숨김 항목, 링크, 읽지 못한 곳 등)이 들어 있으면 nil이다.
     static func fingerprint(of path: String, home: URL) -> Fingerprint? {
+        guard !PhotoLibrary.excludesPath(path) else { return nil }
         let tree = scan(home: home, days: 0, minimumBytes: .max, from: path, issue: { _ in }, progress: { _ in }).tree
         return tree.complete ? Fingerprint(bytes: tree.bytes, newest: tree.newest) : nil
     }
@@ -81,12 +83,12 @@ enum FolderScan {
         let fileID: FileID?
         let kind: FileKind
 
-        func item(in parent: String, home: String, requested: Bool) -> Item {
+        func item(in parent: String, home: String?, requested: Bool) -> Item {
             let path = parent + "/" + name
             let installer = ["dmg", "pkg"].contains((name as NSString).pathExtension.lowercased())
             let entry = PathEntry(path: path, bytes: bytes, fileID: fileID,
                                   caution: installer ? "다시 받을 수 있는지 확인하세요" : "원본일 수 있음")
-            return Item(category: .files, name: "~" + path.dropFirst(home.count), lastDate: modified,
+            return Item(category: .files, name: display(path, home: home), lastDate: modified,
                         paths: [entry], regenerable: installer, requestedFile: requested)
         }
     }
@@ -105,7 +107,7 @@ enum FolderScan {
                 if query.videosOnly && !files.contains(where: { $0.kind == .video }) { continue }
                 if let scope = query.folder, parent != scope && !parent.hasPrefix(scope + "/") { continue }
                 if !roots.isEmpty, roots.contains(parent) || Model.hasAncestor(of: parent, in: roots) { continue }
-                let relative = "~" + parent.dropFirst(home.count)
+                let relative = display(parent, home: home)
                 let entireFolder = query.name.isEmpty || containsTerm(relative)
                 for file in files where !query.videosOnly || file.kind == .video {
                     if entireFolder || containsTerm(pathQuery ? relative + "/" + file.name : file.name) {
@@ -123,17 +125,25 @@ enum FolderScan {
         }
     }
 
-    static func inventory(home: URL, days: Int, minimumBytes: Int64, issue: (String) -> Void,
+    private static func display(_ path: String, home: String?) -> String {
+        guard let home, path == home || path.hasPrefix(home + "/") else { return path }
+        return "~" + path.dropFirst(home.count)
+    }
+
+    static func inventory(home: URL, days: Int, minimumBytes: Int64, external: Bool = false, issue: (String) -> Void,
                           progress: (ScanProgress) -> Void) -> (items: [Item], index: FileIndex) {
-        let result = scan(home: home, days: days, minimumBytes: minimumBytes, from: nil, buildIndex: true, issue: issue, progress: progress)
+        let result = scan(home: home, days: days, minimumBytes: minimumBytes, from: nil, buildIndex: true, external: external,
+                          issue: issue, progress: progress)
         return (result.items, result.index)
     }
 
-    private static func scan(home: URL, days: Int, minimumBytes: Int64, from start: String?, buildIndex: Bool = false,
+    private static func scan(home: URL, days: Int, minimumBytes: Int64, from start: String?, buildIndex: Bool = false, external: Bool = false,
                              issue: (String) -> Void, progress: (ScanProgress) -> Void) -> (items: [Item], tree: Subtree, index: FileIndex) {
         var index = FileIndex()
         let cutoff = Date.now.addingTimeInterval(-Double(days) * 86_400)
         let homePath = home.standardizedFileURL.path
+        let displayHome = external ? nil : homePath
+        guard !PhotoLibrary.excludesPath(homePath) else { return ([], .excluded, index) }
         var root = stat()
         guard lstat(homePath, &root) == 0 else {
             issue(homePath)
@@ -146,7 +156,7 @@ enum FolderScan {
         func record(_ path: String, _ tree: Subtree, regenerable: Bool) {
             let entry = PathEntry(path: path, bytes: tree.bytes, fileID: FileID(path),
                                   caution: regenerable ? nil : "원본일 수 있음")
-            let displayPath = "~" + path.dropFirst(homePath.count)
+            let displayPath = display(path, home: displayHome)
             found.append(Item(category: .folders, name: displayPath, lastDate: tree.newest,
                               paths: [entry], regenerable: regenerable))
         }
@@ -156,7 +166,7 @@ enum FolderScan {
         var position = ScanProgress(done: 0, total: 0, current: "")
 
         func walk(_ path: String, parent: String, name: String, depth: Int) -> Subtree {
-            guard !Task.isCancelled else { return .excluded }
+            guard !Task.isCancelled, !PhotoLibrary.excludes(name, in: parent) else { return .excluded }
             if depth > 0 {
                 visited += 1
                 if visited % 2_000 == 0 {
@@ -182,7 +192,7 @@ enum FolderScan {
                     let file = IndexedFile(name: name, bytes: bytes, modified: modified, fileID: FileID(info), kind: FileKind(name: name))
                     if buildIndex { index.directories[parent, default: []].append(file) }
                     if bytes >= minimumBytes {
-                        files.append(file.item(in: parent, home: homePath, requested: false))
+                        files.append(file.item(in: parent, home: displayHome, requested: false))
                     }
                 }
                 return Subtree(bytes: bytes, newest: modified)
@@ -200,22 +210,21 @@ enum FolderScan {
                 else { return .excluded }
             }
             let url = URL(fileURLWithPath: path, isDirectory: true)
-            let children: [String]
             do {
                 let flags = try url.resourceValues(forKeys: [.isPackageKey, .isUbiquitousItemKey, .isHiddenKey])
                 guard flags.isPackage != true, flags.isUbiquitousItem != true, flags.isHidden != true else { return .excluded }
-                children = try FileManager.default.contentsOfDirectory(atPath: path)
             } catch {
                 issue(path)
                 return .excluded
             }
+            guard let children = DirectoryEntries.names(at: path, issue: issue) else { return .excluded }
             guard syncMarkers.isDisjoint(with: children) else { return .excluded }
 
             var tree = Subtree(bytes: bytes)
             let firstChild = found.endIndex
             for (index, child) in children.enumerated() {
                 guard !Task.isCancelled else { return .excluded }
-                if depth == 0 {
+                if depth == 0, !PhotoLibrary.excludes(child, in: path) {
                     position = ScanProgress(done: index, total: children.count, current: child, visited: visited)
                     progress(position)
                 }

@@ -8,24 +8,21 @@ private func reveal(_ path: String) {
 struct RootView: View {
     @Bindable var model: Model
     let chat: Chat
-    let volumes: [StorageVolume]
-    let changeVolume: ((StorageVolume?) -> Void)?
     @State private var showingChat: Bool
     @State private var chatDraft = ""
     @State private var showingIssues = false
+    @State private var showingStorage = false
     @State private var preview: URL?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    init(model: Model, chat: Chat, showingChat: Bool = false,
-         volumes: [StorageVolume] = [], changeVolume: ((StorageVolume?) -> Void)? = nil) {
-        self.volumes = volumes
-        self.changeVolume = changeVolume
+    init(model: Model, chat: Chat, showingChat: Bool = false) {
         self.model = model
         self.chat = chat
         _showingChat = State(initialValue: showingChat)
     }
 
     private var motion: Animation? { reduceMotion ? nil : .snappy(duration: 0.25) }
+    private var title: String { model.isExample ? "Dustoff · 예시 데이터" : "Dustoff" }
 
     var body: some View {
         NavigationSplitView {
@@ -34,6 +31,20 @@ struct RootView: View {
             VStack(spacing: 0) {
                 Summary(model: model)
                 Divider()
+                if model.needsFolderSetup {
+                    HStack(spacing: 10) {
+                        Label("문서·다운로드·외장 드라이브 접근", systemImage: "folder")
+                        Spacer()
+                        Button("기존 권한 사용") { model.folderAccess.useCurrentPermissions() }
+                            .help("기존 macOS 권한으로 조사합니다. 새 위치는 macOS에서 확인할 수 있습니다.")
+                        Button("폴더 함께 허용…") { model.folderAccess.choose() }
+                            .buttonStyle(.borderedProminent)
+                    }
+                    .controlSize(.small)
+                    .disabled(model.folderAccess.choosing)
+                    .padding(.horizontal, 20).padding(.vertical, 9)
+                    Divider()
+                }
                 switch model.category {
                 case .usage:
                     UsageTable(model: model)
@@ -49,21 +60,21 @@ struct RootView: View {
             }
             .background(Surface.base)
             .safeAreaInset(edge: .bottom, spacing: 0) {
+                let rows = model.reviewEntries
+                let showMoveStatus = model.lastMove != nil && !rows.contains(where: \.included)
                 VStack(spacing: 0) {
-                    if !model.reviewEntries.isEmpty {
-                        ActionBar(model: model) { model.isConfirming = true }
+                    if !rows.isEmpty {
+                        ActionBar(model: model, rows: rows, chosen: model.selectedEntries) { model.isConfirming = true }
                             .transition(.move(edge: .bottom).combined(with: .opacity))
                     }
-                    if model.selected.isEmpty, let move = model.lastMove {
+                    if showMoveStatus, let move = model.lastMove {
                         MoveStatus(model: model, move: move)
                             .transition(.move(edge: .bottom).combined(with: .opacity))
                     }
                 }
+                .animation(motion, value: rows.isEmpty)
+                .animation(motion, value: showMoveStatus)
             }
-            .animation(motion, value: model.selected.isEmpty)
-            .animation(motion, value: model.selectedBytes)
-            .animation(motion, value: model.items.count)
-            .animation(motion, value: model.lastMove == nil)
             .inspector(isPresented: $showingChat) {
                 ChatPane(chat: chat, model: model, draft: $chatDraft)
                     .inspectorColumnWidth(min: 280, ideal: 320, max: 480)
@@ -71,25 +82,50 @@ struct RootView: View {
         }
         // 대화를 열면 목록이 좁아지지 않게 창의 최소 너비를 함께 늘린다.
         .frame(minWidth: showingChat ? 1240 : 860, minHeight: 560)
-        .navigationTitle(model.volume?.name ?? (model.isExample ? "Dustoff · 예시 데이터" : "Dustoff"))
+        .navigationTitle(title)
+        .toolbar(removing: .title)
         .toolbar {
-            if let changeVolume {
-                ToolbarItem {
-                    Picker(selection: Binding(get: { model.volume }, set: changeVolume)) {
-                        Label("이 Mac", systemImage: "laptopcomputer").tag(nil as StorageVolume?)
-                        ForEach(volumes) { volume in
-                            Label(volume.name, systemImage: "externaldrive").tag(Optional(volume))
+            ToolbarItem(placement: .navigation) {
+                HStack(spacing: 10) {
+                    Text(title).font(.headline)
+                    investigationControl
+                        .fixedSize(horizontal: true, vertical: false)
+                }
+                .padding(.leading, 10)
+            }
+            // The native title normally leaves room for the trailing controls.
+            ToolbarItem(placement: .principal) {
+                Spacer(minLength: 0)
+            }
+            if !model.isExample {
+                ToolbarItem(placement: .primaryAction) {
+                    Button("저장 장치 \(model.volumes.count + 1)개", systemImage: "externaldrive") { showingStorage.toggle() }
+                        .labelStyle(.titleAndIcon)
+                        .help("폴더와 파일을 조사할 때 확인하는 장치")
+                        .popover(isPresented: $showingStorage) {
+                            VStack(alignment: .leading, spacing: 8) {
+                                Label("이 Mac", systemImage: "laptopcomputer")
+                                ForEach(model.volumes) { volume in
+                                    Label(volume.name, systemImage: "externaldrive")
+                                        .help(volume.url.path)
+                                }
+                                Divider()
+                                if model.folderAccess.savedCount > 0 {
+                                    Text("기억한 폴더 \(model.folderAccess.savedCount)개").font(.caption)
+                                }
+                                Button("폴더 함께 허용…") {
+                                    showingStorage = false
+                                    model.folderAccess.choose()
+                                }
+                                .disabled(model.folderAccess.choosing)
+                                .help("선택한 위치의 접근을 다음 조사에도 사용합니다.")
+                            }
+                            .padding()
                         }
-                    } label: {
-                        Label("저장 장치", systemImage: "externaldrive")
-                    }
-                    .pickerStyle(.menu)
-                    .help("Mac, SD 카드 또는 외장 저장 장치 선택")
-                    .disabled(model.isConfirming)
                 }
             }
             if model.category == .apps {
-                ToolbarItem {
+                ToolbarItem(placement: .primaryAction) {
                     Picker("표시할 앱", selection: $model.showAllApps) {
                         Text("검토할 앱").tag(false)
                         Text("전체 앱").tag(true)
@@ -98,26 +134,23 @@ struct RootView: View {
                 }
             }
             if !model.issues.isEmpty {
-                ToolbarItem {
+                ToolbarItem(placement: .primaryAction) {
                     Button("확인하지 못한 경로", systemImage: "exclamationmark.circle") { showingIssues = true }
                         .popover(isPresented: $showingIssues) {
                             VStack(alignment: .leading, spacing: 8) {
                                 Text("확인하지 못한 경로").font(.headline)
-                                Text("권한 문제라면 시스템 설정 → 개인정보 보호 및 보안 → 전체 디스크 접근 권한에서 Dustoff를 허용한 뒤 다시 스캔하세요.")
+                                Text("접근이 필요한 폴더를 함께 허용한 뒤 해당 탭을 다시 조사하세요.")
+                                Button("폴더 함께 허용…") {
+                                    showingIssues = false
+                                    model.folderAccess.choose()
+                                }
                                 List(model.issues, id: \.self) { Text(tildePath($0)).textSelection(.enabled) }
                             }
                             .padding().frame(width: 440, height: 250)
                         }
                 }
             }
-            ToolbarItem {
-                Button("다시 스캔", systemImage: "arrow.clockwise") {
-                    model.clearFilter()
-                    model.refresh += 1
-                }
-                .disabled(model.isScanning || model.category == .kept)
-            }
-            ToolbarItem {
+            ToolbarItem(placement: .primaryAction) {
                 Toggle("AI와 정리", systemImage: "bubble.left.and.bubble.right", isOn: $showingChat)
                     .help("정리 대화 열기 또는 닫기")
             }
@@ -126,7 +159,41 @@ struct RootView: View {
         .sheet(isPresented: $model.isConfirming) {
             Confirm(model: model, chat: chat)
         }
+        .alert("폴더 접근", isPresented: Binding(get: { model.folderAccess.notice != nil },
+                                               set: { if !$0 { model.folderAccess.notice = nil } })) {
+            Button("확인") { model.folderAccess.notice = nil }
+        } message: { Text(model.folderAccess.notice ?? "") }
         .quickLookPreview($preview)
+    }
+
+    @ViewBuilder private var investigationControl: some View {
+        let current = model.category ?? .overview
+        if current == .overview {
+            Menu {
+                ForEach(model.investigationTabs, id: \.self) { tab in
+                    Button("\(tab.title) 조사") { investigate(tab) }
+                        .disabled(model.isInvestigating(tab) || model.awaitsAccess(tab))
+                }
+            } label: {
+                Label("조사", systemImage: "magnifyingglass")
+            }
+            .labelStyle(.titleAndIcon)
+            .help("조사할 탭 선택")
+            .disabled(model.isConfirming)
+        } else if model.investigationTabs.contains(current) {
+            Button(model.isInvestigating(current) ? "조사 중…" : "조사", systemImage: "magnifyingglass") {
+                investigate(current)
+            }
+            .labelStyle(.titleAndIcon)
+            .help("\(current.title) 탭 조사")
+            .disabled(model.isConfirming || model.isInvestigating(current) || model.awaitsAccess(current))
+        }
+    }
+
+    private func investigate(_ category: Category) {
+        model.category = category
+        model.clearFilter()
+        Task { await model.scan(destination: category, force: true) }
     }
 
 }
@@ -139,28 +206,22 @@ private struct Sidebar: View {
             Section("검토") {
                 Label(Category.overview.title, systemImage: "tray.full")
                     .tag(Category.overview)
-                if model.volume == nil {
-                    Label(Category.apps.title, systemImage: "square.grid.2x2")
-                        .badge(model.listed(.apps).count)
-                        .tag(Category.apps)
-                }
+                Label(Category.apps.title, systemImage: "square.grid.2x2")
+                    .badge(model.listed(.apps).count)
+                    .tag(Category.apps)
                 Label(Category.folders.title, systemImage: "folder")
                     .badge(model.listed(.folders).count)
                     .tag(Category.folders)
                 Label(Category.files.title, systemImage: "doc")
                     .badge(model.inventoryRows(.files).count)
                     .tag(Category.files)
-                if model.volume == nil {
-                    Label(Category.leftovers.title, systemImage: "questionmark.folder")
-                        .badge(model.listed(.leftovers).count)
-                        .tag(Category.leftovers)
-                }
+                Label(Category.leftovers.title, systemImage: "questionmark.folder")
+                    .badge(model.listed(.leftovers).count)
+                    .tag(Category.leftovers)
             }
             Section("기록") {
-                if model.volume == nil {
-                    Label(Category.usage.title, systemImage: "chart.bar")
-                        .tag(Category.usage)
-                }
+                Label(Category.usage.title, systemImage: "chart.bar")
+                    .tag(Category.usage)
                 Label(Category.kept.title, systemImage: "archivebox")
                     .badge(model.kept.count)
                     .tag(Category.kept)
@@ -190,13 +251,75 @@ private struct Summary: View {
     let model: Model
 
     var body: some View {
+        Group {
+            if model.scanningVisibleList && model.resultIDs == nil {
+                scanSummary
+            } else {
+                resultsSummary
+            }
+        }
+        .padding(.horizontal, 20)
+        .padding(.vertical, 16)
+    }
+
+    private var scanSummary: some View {
+        let category = model.category ?? .overview
+        let title = switch category {
+        case .overview: "전체 조사 중"
+        case .apps: "앱 확인 중"
+        case .leftovers: "앱 없는 파일 확인 중"
+        case .usage: "용량 확인 중"
+        default: model.volumes.isEmpty ? "홈 폴더 확인 중" : "이 Mac과 외장 저장 장치 확인 중"
+        }
+        let step = model.progress
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                Text(title)
+                    .font(.title2.weight(.semibold))
+                    .lineLimit(1)
+                    .layoutPriority(1)
+                if category == .overview {
+                    Text("\(model.investigationTabs.count { !model.isInvestigating($0) && model.isScanned($0) }) / \(model.investigationTabs.count) 완료")
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                } else if let step, step.total > 0 {
+                    let devices = (category == .folders || category == .files) && !model.volumes.isEmpty
+                    let position = devices ? step.done : min(step.done + 1, step.total)
+                    Text("\(step.total.formatted()) / \(step.total.formatted())")
+                        .hidden()
+                        .overlay(alignment: .leading) {
+                            Text("\(position.formatted()) / \(step.total.formatted())")
+                                .accessibilityLabel(devices ? "저장 장치 \(step.total)개 중 \(position)개 완료" : "\(step.total)개 중 \(position)번째")
+                        }
+                        .font(.title2.weight(.semibold))
+                        .monospacedDigit()
+                        .fixedSize()
+                }
+                if let step, !step.current.isEmpty {
+                    Text(step.current)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 0)
+                if let step, step.visited > 0 {
+                    Text("\(step.visited.formatted())개 확인")
+                        .monospacedDigit()
+                        .lineLimit(1)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            ScanBar(fraction: model.scanFraction)
+        }
+    }
+
+    private var resultsSummary: some View {
         let category = model.category ?? .apps
-        let isList = category != .usage && category != .kept
+        let showsBar = category != .usage && category != .kept && category != .overview
         let scoped = model.resultIDs != nil
-        let rows = scoped || category == .overview ? model.visible : model.inventoryRows(category).filter { $0.lastDate != nil }
-        let allBytes = Model.bytes(scoped || category == .overview ? rows : model.all(category))
-        let staleBytes = Model.bytes(rows)
-        let selectedBytes = Model.bytes(scoped ? rows : model.listed(category), selectedOnly: true)
+        let rows = scoped || category == .overview ? model.unsortedVisible : model.inventoryRows(category).filter { $0.lastDate != nil }
+        let allBytes = showsBar ? Model.bytes(scoped ? rows : model.all(category)) : 0
+        let staleBytes = showsBar ? Model.bytes(rows) : 0
         let headline =
             switch category {
             case .overview: "\(rows.count)개"
@@ -205,18 +328,12 @@ private struct Summary: View {
             default: sizeText(staleBytes)
             }
 
-        // 아직 보여줄 숫자가 없는 스캔 초반에는 0 대신 자리표시를 둔다.
-        let waiting = model.scanningVisibleList && !scoped && (category == .usage ? model.usage.isEmpty : rows.isEmpty)
-
-        VStack(alignment: .leading, spacing: 10) {
+        return VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .firstTextBaseline, spacing: 10) {
-                Text(waiting ? "00.0GB" : headline)
+                Text(headline)
                     .font(.system(size: 30, weight: .semibold))
                     .monospacedDigit()
-                    .contentTransition(.numericText())
-                    .redacted(reason: waiting ? .placeholder : [])
-                    .modifier(Pulse(active: waiting))
-                Text(caption(category))
+                Text(caption(category, rowCount: rows.count))
                     .foregroundStyle(.secondary)
                 Spacer()
                 if let query = model.fileQuery, scoped {
@@ -226,20 +343,17 @@ private struct Summary: View {
                 if scoped {
                     Button("전체 목록 보기") { model.showOverview() }
                 } else {
-                    Text(waiting ? "" : trailing(category, allBytes: allBytes))
+                    Text(trailing(category, allBytes: allBytes))
                         .foregroundStyle(.secondary).monospacedDigit()
                 }
             }
-            if model.scanningVisibleList && !scoped {
-                ScanBar(fraction: model.progress.map { Double($0.done) / Double(max(1, $0.total)) })
-            } else if isList && category != .overview {
+            if showsBar {
+                let selectedBytes = Model.bytes(scoped ? rows : model.listed(category), selectedOnly: true)
                 UsageBar(
                     solid: Double(selectedBytes) / Double(max(1, allBytes)),
                     tinted: Double(staleBytes) / Double(max(1, allBytes)))
             }
         }
-        .padding(.horizontal, 20)
-        .padding(.vertical, 16)
     }
 
     private func filePageButton(_ title: String, query: FolderScan.FileQuery, direction: Int) -> some View {
@@ -247,51 +361,35 @@ private struct Summary: View {
             var next = query
             next.offset += direction * FolderScan.FileQuery.limit
             Task {
-                _ = await model.findFiles(next, home: model.volume?.url ?? FileManager.default.homeDirectoryForCurrentUser,
-                                          isCurrent: { model.category == .files && model.fileQuery == query })
+                _ = await model.findFiles(next, isCurrent: { model.category == .files && model.fileQuery == query })
             }
         }
     }
 
-    /// 스캔이 어디까지 왔는지 한 줄로. 홈 폴더는 전체 파일 수를 미리 알 수 없어서 최상위 항목 기준으로 센다.
-    private func scanning(_ category: Category) -> String {
-        guard let step = model.progress else {
-            return category == .leftovers ? "Library를 확인하는 중…" : "스캔을 준비하는 중…"
-        }
-        let position = min(step.done + 1, step.total)
-        if category == .apps { return "앱 \(step.total)개 중 \(position)번째 · \(step.current) 확인 중" }
-        let location = model.volume?.name ?? "홈 폴더"
-        var text = "\(location) \(step.total)곳 중 \(position)번째 · \(step.current) 확인 중"
-        if step.visited > 0 { text += " · \(step.visited.formatted())개 확인" }
-        return text
-    }
-
-    private func caption(_ category: Category) -> String {
+    private func caption(_ category: Category, rowCount: Int) -> String {
         if category == .kept { return "계속 보관하는 항목 · 검토 목록과 합계에서 빠지고 휴지통으로 옮길 수 없습니다" }
-        if model.resultIDs != nil, model.fileQuery == nil { return "대화에서 찾은 항목 · \(model.visible.count)개" }
-        if model.scanningVisibleList, model.resultIDs == nil { return scanning(model.scanningGroup ?? category) }
-        if model.isScanning, !model.isScanned(category), model.resultIDs == nil { return "\(category.title) 목록 조사 대기 중" }
-        if category == .overview { return "전체 정리 후보" }
-        let count = model.stale(category).count
+        if model.resultIDs != nil, model.fileQuery == nil { return "대화에서 찾은 항목 · \(rowCount)개" }
+        if category == .overview { return "조사한 항목 모아보기" }
+        if model.resultIDs == nil, !model.isScanned(category) { return "상단 조사 버튼으로 목록을 갱신하세요" }
         switch category {
         case .files:
             if let query = model.fileQuery {
                 let scope = query.folder.map(tildePath) ?? "파일 검색"
                 let page = query.offset > 0 || model.moreFileMatches ? " · \(query.offset / FolderScan.FileQuery.limit + 1)페이지" : ""
                 let kind = query.videosOnly ? "영상 " : ""
-                return "\(scope) \(query.name) · \(kind)\(model.visible.count)개" + page
+                return "\(scope) \(query.name) · \(kind)\(rowCount)개" + page
             }
             return "파일 \(model.inventoryRows(.files).count)개"
         case .leftovers:
             if model.leftoversUnavailable { return "Spotlight의 앱 목록을 쓸 수 없어 판단하지 않았습니다" }
-            return "\(model.thresholdDays)일 넘게 바뀌지 않은, 연결된 앱을 찾지 못한 항목 \(count)개"
+            return "\(model.thresholdDays)일 넘게 바뀌지 않은, 연결된 앱을 찾지 못한 항목 \(model.stale(category).count)개"
         case .usage:
             guard let home = model.usageHome else { return "" }
             guard let date = model.baselineDate(.usage) else { return "홈 폴더 전체 · 다음 날 스캔부터 변화를 보여줍니다" }
             return "홈 폴더 전체 · \(dayText(date)) 스캔 이후 \(changeText(home.change))"
         default:
             let what = category == .apps ? "최근 사용 기록이 없는 앱" : "변경 기록이 없는 폴더"
-            var text = "\(model.thresholdDays)일 넘게 \(what) \(count)개"
+            var text = "\(model.thresholdDays)일 넘게 \(what) \(model.stale(category).count)개"
             let unknown = model.unknown(category).count
             if unknown > 0 { text += " · 날짜를 알 수 없는 것 \(unknown)개" }
             return text
@@ -302,7 +400,7 @@ private struct Summary: View {
         switch category {
         case .apps: "앱 스캔 합계 \(sizeText(allBytes))"
         case .folders: "폴더 스캔 합계 \(sizeText(allBytes))"
-        case .usage where model.usageHome?.complete == false: "일부는 읽지 못했습니다"
+        case .usage where model.usageHome?.complete == false: "일부 경로는 집계에서 빠졌습니다"
         default: ""
         }
     }
@@ -328,25 +426,26 @@ private struct UsageBar: View {
 }
 
 /// 스캔 진행 막대. 용량 막대와 같은 자리, 같은 모양이라 스캔이 끝날 때 화면이 덜컹거리지 않는다.
-/// 얼마나 남았는지 모를 때는 막대 전체가 천천히 깜박인다.
 private struct ScanBar: View {
     let fraction: Double?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        GeometryReader { geo in
-            ZStack(alignment: .leading) {
-                Rectangle().fill(.primary.opacity(0.08))
-                Rectangle().fill(.tint).frame(width: geo.size.width * min(1, max(0, fraction ?? 0)))
+        Group {
+            if let fraction, fraction > 0 {
+                ProgressView(value: fraction).animation(reduceMotion ? nil : .easeOut(duration: 0.22), value: fraction)
+            } else if reduceMotion {
+                ProgressView(value: 0).overlay(alignment: .leading) {
+                    Capsule().fill(.tint).frame(width: 32, height: 4)
+                }
+            } else {
+                ProgressView()
             }
         }
-        .frame(height: 6)
-        .clipShape(.capsule)
-        .modifier(Pulse(active: fraction == nil))
-        .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: fraction)
-        .accessibilityElement()
-        .accessibilityLabel("스캔 진행")
-        .accessibilityValue(fraction.map { "\(Int($0 * 100))퍼센트" } ?? "진행 중")
+        .progressViewStyle(.linear)
+        .frame(maxWidth: .infinity)
+        .accessibilityLabel("조사 진행")
+        .accessibilityValue(fraction.map { "\(Int($0 * 100))퍼센트" } ?? "조사 중")
     }
 }
 
@@ -358,7 +457,7 @@ struct Pulse: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .opacity(active && dim ? 0.45 : 1)
+            .opacity(active && dim && !reduceMotion ? 0.68 : 1)
             .animation(active && !reduceMotion ? .easeInOut(duration: 0.9).repeatForever(autoreverses: true) : nil, value: dim)
             .onAppear { dim = true }
     }
@@ -366,30 +465,37 @@ struct Pulse: ViewModifier {
 
 /// 스캔 결과가 아직 없을 때 목록 자리를 채우는 자리표시 행.
 private struct SkeletonRows: View {
-    private let widths: [CGFloat] = [220, 300, 170, 260, 200, 320, 240, 190]
-
     var body: some View {
-        VStack(spacing: 0) {
-            ForEach(widths.indices, id: \.self) { index in
-                HStack(spacing: 10) {
-                    bar(14)
-                    bar(widths[index])
-                    Spacer()
-                    bar(64)
-                    bar(56)
+        GeometryReader { area in
+            let widths: [CGFloat] = [0.44, 0.33, 0.5, 0.38, 0.28]
+            let rows = min(16, max(1, Int(area.size.height / 28)))
+            VStack(spacing: 0) {
+                ForEach(0..<rows, id: \.self) { index in
+                    HStack(spacing: 12) {
+                        bar(13)
+                        bar(area.size.width * widths[index % widths.count])
+                        Spacer(minLength: 4)
+                        bar(area.size.width * 0.12)
+                        bar(area.size.width * 0.08)
+                    }
+                    .padding(.horizontal, 10)
+                    .frame(height: 28)
+                    .background(index.isMultiple(of: 2) ? Color.primary.opacity(0.035) : .clear,
+                                in: RoundedRectangle(cornerRadius: 5))
                 }
-                .frame(height: 25)
             }
+            .padding(.horizontal, 10)
+            .padding(.top, 8)
+            .modifier(Pulse(active: true))
         }
-        .padding(.horizontal, 22)
-        .padding(.top, 36)
-        .modifier(Pulse(active: true))
-        .accessibilityElement()
-        .accessibilityLabel("불러오는 중")
+        .clipped()
+        .allowsHitTesting(false)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("조사 결과를 불러오는 중")
     }
 
     private func bar(_ width: CGFloat) -> some View {
-        RoundedRectangle(cornerRadius: 3).fill(.primary.opacity(0.1)).frame(width: width, height: 10)
+        RoundedRectangle(cornerRadius: 3).fill(.secondary.opacity(0.36)).frame(width: width, height: 11)
     }
 }
 
@@ -398,28 +504,37 @@ private struct ItemTable: View {
     @Binding var preview: URL?
 
     var body: some View {
-        ScrollViewReader { proxy in
-            tables
-                .background {
-                    SelectionHeader(state: model.visibleCheckState, enabled: model.visible.contains(where: model.canSelect)) {
-                        model.setRowChecks(Set(model.visible.map(\.id)), to: model.visibleCheckState != .all)
-                    }.id(model.category)
-                }
-                // AI가 화면에 띄운 항목이 목록 아래쪽에 있어도 보이는 자리까지 따라간다.
-                .onChange(of: model.focusedID) { _, id in
-                    if let id { proxy.scrollTo(id) }
-                }
+        let rows = model.visible
+        if rows.isEmpty && model.scanningVisibleList {
+            SkeletonRows()
+        } else {
+            ScrollViewReader { proxy in
+                tables(rows)
+                    .background {
+                        let state = model.headerCheckState(for: rows)
+                        SelectionHeader(state: state ?? .none, enabled: state != nil, toggle: model.toggleVisibleChecks)
+                            .id(model.category)
+                    }
+                    .overlay {
+                        if rows.count < 8 && model.resultIDs == nil && model.scanningVisibleList {
+                            SkeletonRows().padding(.top, 32 + CGFloat(rows.count) * 28)
+                        }
+                    }
+                    .onChange(of: model.focusedID) { _, id in
+                        if let id { proxy.scrollTo(id) }
+                    }
+            }
         }
     }
 
-    private var tables: some View {
+    private func tables(_ rows: [Item]) -> some View {
         Group {
             switch model.category {
-            case .overview, nil: overview
-            case .folders: folders
-            case .files: files
-            case .leftovers: leftovers
-            default: apps
+            case .overview, nil: overview(rows)
+            case .folders: folders(rows)
+            case .files: files(rows)
+            case .leftovers: leftovers(rows)
+            default: apps(rows)
             }
         }
         .contextMenu(forSelectionType: Item.ID.self) { ids in
@@ -443,28 +558,28 @@ private struct ItemTable: View {
             preview = URL(fileURLWithPath: item.paths[0].path)
             return .handled
         }
-        .overlay(alignment: .top) {
-            if model.visible.isEmpty && model.scanningVisibleList {
-                SkeletonRows()
-            }
-        }
         .overlay {
-            if model.visible.isEmpty && !model.scanningVisibleList {
-                Text(model.resultIDs == nil && model.isScanning && !model.isScanned(model.category ?? .overview) ? "전체 조사 결과를 기다리는 중…" : emptyText)
+            if rows.isEmpty && !model.scanningVisibleList {
+                Text(emptyText)
                     .foregroundStyle(.secondary)
             }
         }
     }
 
     private var emptyText: String {
+        if model.awaitsAccess(model.category ?? .overview) { return "폴더 접근을 선택하면 조사를 시작합니다." }
+        if model.resultIDs == nil, !model.isScanned(model.category ?? .overview) {
+            return model.category == nil || model.category == .overview
+                ? "조사 결과가 여기에 표시됩니다." : "조사 버튼을 눌러 이 탭을 확인하세요."
+        }
         switch model.category {
-        case .folders: "기준보다 오래된 폴더를 찾지 못했습니다."
-        case .overview, nil: "조건에 맞는 정리 후보가 없습니다."
-        case .files: model.resultIDs == nil ? "기준 크기 이상의 파일이 없습니다." : "조건에 맞는 파일을 찾지 못했습니다."
+        case .folders: return "기준보다 오래된 폴더를 찾지 못했습니다."
+        case .overview, nil: return "조건에 맞는 정리 후보가 없습니다."
+        case .files: return model.resultIDs == nil ? "기준 크기 이상의 파일이 없습니다." : "조건에 맞는 파일을 찾지 못했습니다."
         case .leftovers:
-            model.leftoversUnavailable
+            return model.leftoversUnavailable
                 ? "Spotlight 색인이 켜져 있어야 판단할 수 있습니다." : "연결된 앱을 찾지 못한 항목이 없습니다."
-        default: "기준에 해당하는 앱을 찾지 못했습니다."
+        default: return "기준에 해당하는 앱을 찾지 못했습니다."
         }
     }
 
@@ -473,8 +588,8 @@ private struct ItemTable: View {
         model.baselineDate(model.category ?? .apps).map { dayText($0) + " 이후" } ?? "지난 스캔 이후"
     }
 
-    private var overview: some View {
-        Table(model.visible, selection: $model.highlightedRows, sortOrder: $model.sortOrder) {
+    private func overview(_ rows: [Item]) -> some View {
+        Table(rows, selection: $model.highlightedRows, sortOrder: $model.sortOrder) {
             TableColumn("") { check($0) }.width(18)
             TableColumn("이름", value: \.name) { item in
                 Text(item.name).lineLimit(1).truncationMode(.middle)
@@ -485,8 +600,8 @@ private struct ItemTable: View {
         }
     }
 
-    private var apps: some View {
-        Table(model.visible, selection: $model.highlightedRows, sortOrder: $model.sortOrder) {
+    private func apps(_ rows: [Item]) -> some View {
+        Table(rows, selection: $model.highlightedRows, sortOrder: $model.sortOrder) {
             TableColumn("") { check($0) }
                 .width(18)
             TableColumn("이름", value: \.name) { name($0) }
@@ -507,8 +622,8 @@ private struct ItemTable: View {
         }
     }
 
-    private var folders: some View {
-        Table(model.visible, selection: $model.highlightedRows, sortOrder: $model.sortOrder) {
+    private func folders(_ rows: [Item]) -> some View {
+        Table(rows, selection: $model.highlightedRows, sortOrder: $model.sortOrder) {
             TableColumn("") { check($0) }
                 .width(18)
             TableColumn("이름", value: \.name) { item in
@@ -529,8 +644,8 @@ private struct ItemTable: View {
         }
     }
 
-    private var files: some View {
-        Table(model.visible, selection: $model.highlightedRows, sortOrder: $model.sortOrder) {
+    private func files(_ rows: [Item]) -> some View {
+        Table(rows, selection: $model.highlightedRows, sortOrder: $model.sortOrder) {
             TableColumn("") { check($0) }
                 .width(18)
             TableColumn("이름", value: \.name) { name($0) }
@@ -549,8 +664,8 @@ private struct ItemTable: View {
         }
     }
 
-    private var leftovers: some View {
-        Table(model.visible, selection: $model.highlightedRows, sortOrder: $model.sortOrder) {
+    private func leftovers(_ rows: [Item]) -> some View {
+        Table(rows, selection: $model.highlightedRows, sortOrder: $model.sortOrder) {
             TableColumn("") { check($0) }
                 .width(18)
             TableColumn("번들 ID", value: \.name) { item in
@@ -768,8 +883,7 @@ private struct Detail: View {
                     findingFilesIn = item.id
                     Task {
                         defer { if findingFilesIn == item.id { findingFilesIn = nil } }
-                        _ = await model.findFiles(.init(name: "", folder: item.id), home: model.volume?.url ?? FileManager.default.homeDirectoryForCurrentUser,
-                                                  isCurrent: { model.focusedID == item.id })
+                        _ = await model.findFiles(.init(name: "", folder: item.id), isCurrent: { model.focusedID == item.id })
                     }
                 }.disabled(findingFilesIn == item.id)
             }
@@ -868,16 +982,15 @@ private struct PathRow: View {
 
 private struct ActionBar: View {
     let model: Model
+    let rows: [PathEntry]
+    let chosen: [PathEntry]
     let action: () -> Void
 
     @State private var anchor: String?
 
     var body: some View {
-        let rows = model.reviewEntries
-        let paths = Set(rows.map(\.path))
-        let chosen = model.selectedEntries
         let checked = Set(chosen.map(\.path))
-        let pending = rows.filter { !$0.included && !Model.hasAncestor(of: $0.path, in: checked) }.count
+        let pending = checked.isEmpty ? rows.count : rows.count { !$0.included && !Model.hasAncestor(of: $0.path, in: checked) }
         VStack(alignment: .leading, spacing: 6) {
             HStack {
                 Text("휴지통 이동 검토").font(.headline)
@@ -887,8 +1000,8 @@ private struct ActionBar: View {
                     .disabled(chosen.isEmpty)
             }
             HStack {
-                Button("전체 체크") { model.setReviewChecks(paths, to: true) }.disabled(pending == 0)
-                Button("전체 해제") { model.setReviewChecks(paths, to: false) }.disabled(checked.isEmpty)
+                Button("전체 체크") { model.setReviewChecks(Set(rows.map(\.path)), to: true) }.disabled(pending == 0)
+                Button("전체 해제") { model.setReviewChecks(Set(rows.map(\.path)), to: false) }.disabled(checked.isEmpty)
                 Spacer()
                 Text("선택 \(chosen.count)개 · \(sizeText(chosen.reduce(0) { $0 + $1.bytes }))   확인 대기 \(pending)개")
                     .monospacedDigit().foregroundStyle(.secondary)
@@ -1059,8 +1172,16 @@ private struct UsageTable: View {
     @State private var selection: UsageRow.ID?
 
     var body: some View {
+        if model.usage.isEmpty && model.scanningVisibleList {
+            SkeletonRows()
+        } else {
+            table
+        }
+    }
+
+    private var table: some View {
         let home = model.usageHome?.path
-        Table(model.usage.filter { $0.path != home }.sorted(using: sortOrder), selection: $selection, sortOrder: $sortOrder) {
+        return Table(model.usage.filter { $0.path != home }.sorted(using: sortOrder), selection: $selection, sortOrder: $sortOrder) {
             TableColumn("위치", value: \.path) { row in
                 HStack(spacing: 8) {
                     Text(tildePath(row.path)).lineLimit(1).truncationMode(.middle)
@@ -1087,14 +1208,11 @@ private struct UsageTable: View {
         } primaryAction: { paths in
             if let path = paths.first { reveal(path) }
         }
-        .overlay(alignment: .top) {
-            if model.usage.isEmpty && model.scanningVisibleList {
-                SkeletonRows()
-            }
-        }
         .overlay {
             if model.usage.isEmpty && !model.scanningVisibleList {
-                Text("홈 폴더를 재지 못했습니다.").foregroundStyle(.secondary)
+                Text(model.awaitsAccess(.usage) ? "폴더 접근을 선택하면 조사를 시작합니다." :
+                        (model.isScanned(.usage) ? "홈 폴더를 재지 못했습니다." : "조사 버튼을 눌러 용량을 확인하세요."))
+                    .foregroundStyle(.secondary)
             }
         }
     }

@@ -194,10 +194,10 @@ import XCTest
         let list = try XCTUnwrap(offered.first { $0.name == "list_candidates" })
 
         let reply = await list.run(["category": "folders"])
-        XCTAssertTrue(reply.text.contains("scanning"), reply.text)
+        XCTAssertTrue(reply.text.contains("scan_required"), reply.text)
         XCTAssertEqual(sent.count, 1)
 
-        await model.scan(home: home, roots: [], indexed: [])
+        await model.scan(home: home, roots: [], indexed: [], destination: .folders)
         try await eventually { self.sent.count == 2 }
 
         XCTAssertEqual(sent.last, "[앱 알림] 폴더 목록 스캔이 끝났습니다. 항목 1개.")

@@ -52,6 +52,8 @@ import XCTest
             let args = try session.arguments()
             let flag = try XCTUnwrap(args.firstIndex(of: "--model"))
             XCTAssertEqual(args[flag + 1], model.rawValue)
+            let host = try XCTUnwrap(args.firstIndex(of: "code_mode_host"))
+            XCTAssertEqual(args[host - 1], "--disable")
         }
         XCTAssertEqual(ChatModel.sonnet.provider, .claude)
     }

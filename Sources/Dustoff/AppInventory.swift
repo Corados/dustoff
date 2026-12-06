@@ -10,24 +10,20 @@ enum AppInventory {
     /// Nested install directories are common, but helpers inside an app belong to its bundle.
     static func urls(roots: [URL], issue: (String) -> Void) -> [URL] {
         var apps = Set<URL>()
-        let keys: [URLResourceKey] = [.isDirectoryKey, .isSymbolicLinkKey, .isPackageKey]
+        let keys: [URLResourceKey] = [.isDirectoryKey, .isSymbolicLinkKey, .isPackageKey, .isHiddenKey]
         var pending = roots.filter { kind($0, issue: issue) == S_IFDIR }
         while !Task.isCancelled, let directory = pending.popLast() {
-            do {
-                let children = try FileManager.default.contentsOfDirectory(
-                    at: directory, includingPropertiesForKeys: keys, options: [.skipsHiddenFiles])
-                for url in children {
-                    do {
-                        let info = try url.resourceValues(forKeys: Set(keys))
-                        guard info.isSymbolicLink != true, info.isDirectory == true else { continue }
-                        if url.pathExtension.lowercased() == "app" {
-                            apps.insert(url.standardizedFileURL)
-                        } else if info.isPackage != true {
-                            pending.append(url)
-                        }
-                    } catch { issue(url.path) }
-                }
-            } catch { issue(directory.path) }
+            for url in children(of: directory, issue: issue) where !url.lastPathComponent.hasPrefix(".") {
+                do {
+                    let info = try url.resourceValues(forKeys: Set(keys))
+                    guard info.isSymbolicLink != true, info.isDirectory == true, info.isHidden != true else { continue }
+                    if url.pathExtension.lowercased() == "app" {
+                        apps.insert(url.standardizedFileURL)
+                    } else if info.isPackage != true {
+                        pending.append(url)
+                    }
+                } catch { issue(url.path) }
+            }
         }
         return apps.sorted { $0.path < $1.path }
     }
@@ -106,9 +102,11 @@ enum AppInventory {
     }
 
     static func children(of url: URL, issue: (String) -> Void) -> [URL] {
-        do {
-            return try FileManager.default.contentsOfDirectory(at: url, includingPropertiesForKeys: nil)
-        } catch { issue(url.path); return [] }
+        let path = url.path
+        guard !PhotoLibrary.excludesPath(path), let names = DirectoryEntries.names(at: path, issue: issue) else { return [] }
+        return names.filter { !PhotoLibrary.excludes($0, in: path) }.map {
+            url.appendingPathComponent($0, isDirectory: false)
+        }
     }
 
     private static func safeComponent(_ value: String) -> String? {
@@ -128,6 +126,7 @@ enum AppInventory {
     }
 
     static func kind(_ url: URL, issue: (String) -> Void) -> mode_t? {
+        guard !PhotoLibrary.excludesPath(url.path) else { return nil }
         var info = stat()
         guard lstat(url.path, &info) == 0 else {
             if errno != ENOENT { issue(url.path) }
@@ -138,49 +137,42 @@ enum AppInventory {
 
     /// Physical traversal counts allocated 512-byte blocks once per inode on this volume.
     static func measure(_ url: URL, issue: (String) -> Void) -> PathEntry? {
-        let name = strdup(url.path)
-        defer { free(name) }
-        var paths = [name, nil]
-        guard let tree = fts_open(&paths, FTS_PHYSICAL | FTS_NOCHDIR | FTS_XDEV, nil) else {
-            issue(url.path)
-            return nil
-        }
-        defer { fts_close(tree) }
+        let root = url.standardizedFileURL.path
+        guard !PhotoLibrary.excludesPath(root) else { return nil }
+        var rootInfo = stat()
+        guard lstat(root, &rootInfo) == 0 else { issue(root); return nil }
         var bytes: Int64 = 0
         var linkedBytes: Int64 = 0
         var newest: Date?
         var hardLinks = Set<ino_t>()
-        while !Task.isCancelled {
-            errno = 0
-            guard let node = fts_read(tree)?.pointee else {
-                if errno == 0 {
-                    let path = url.standardizedFileURL.path
-                    return PathEntry(path: path, bytes: bytes, fileID: FileID(path), modified: newest, linkedBytes: linkedBytes)
+
+        func count(_ path: String, info: stat) -> Bool {
+            guard !Task.isCancelled else { return false }
+            if info.st_dev != rootInfo.st_dev { return true }
+            if info.st_mode & S_IFMT == S_IFDIR {
+                guard let names = DirectoryEntries.names(at: path, issue: issue) else { return false }
+                // Do not propose moving a parent folder that contains a photo library.
+                for name in names {
+                    guard !Task.isCancelled, !PhotoLibrary.excludes(name, in: path) else { return false }
+                    let child = path + "/" + name
+                    var childInfo = stat()
+                    guard lstat(child, &childInfo) == 0 else { issue(child); return false }
+                    guard count(child, info: childInfo) else { return false }
                 }
-                issue(url.path)
-                return nil
-            }
-            switch Int32(node.fts_info) {
-            case FTS_D, FTS_DC:
-                continue
-            case FTS_DNR, FTS_ERR, FTS_NS:
-                issue(String(cString: node.fts_path))
-                return nil
-            default:
-                let info = node.fts_statp.pointee
-                if info.st_mode & S_IFMT != S_IFDIR {
-                    let time = info.st_mtimespec
-                    let modified = Date(timeIntervalSince1970: Double(time.tv_sec) + Double(time.tv_nsec) / 1e9)
-                    if newest.map({ modified > $0 }) ?? true { newest = modified }
-                }
-                if info.st_mode & S_IFMT != S_IFDIR, info.st_nlink > 1,
-                   !hardLinks.insert(info.st_ino).inserted {
+            } else {
+                let time = info.st_mtimespec
+                let modified = Date(timeIntervalSince1970: Double(time.tv_sec) + Double(time.tv_nsec) / 1e9)
+                if newest.map({ modified > $0 }) ?? true { newest = modified }
+                if info.st_nlink > 1, !hardLinks.insert(info.st_ino).inserted {
                     linkedBytes += info.st_blocks * 512
-                    continue
+                    return true
                 }
-                bytes += info.st_blocks * 512
             }
+            bytes += info.st_blocks * 512
+            return true
         }
-        return nil
+
+        guard count(root, info: rootInfo), !Task.isCancelled else { return nil }
+        return PathEntry(path: root, bytes: bytes, fileID: FileID(rootInfo), modified: newest, linkedBytes: linkedBytes)
     }
 }

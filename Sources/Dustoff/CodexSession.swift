@@ -59,7 +59,7 @@ import NaturalLanguage
                       "model_instructions_file=" + String(decoding: try encoder.encode(directory.appending(path: "guide").path), as: UTF8.self)]
         for setting in config { args += ["-c", setting] }
         for feature in ["shell_tool", "unified_exec", "hooks", "apps", "plugins", "memories", "computer_use",
-                        "browser_use", "view_image", "image_generation", "multi_agent"] { args += ["--disable", feature] }
+                        "browser_use", "view_image", "image_generation", "multi_agent", "code_mode_host"] { args += ["--disable", feature] }
         return args + ["--enable", "skip_host_skill_discovery", "-"]
     }
 

@@ -3,6 +3,51 @@ import XCTest
 @testable import Dustoff
 
 final class FolderScanTests: XCTestCase {
+    func testPhotosLibrariesStayOutOfFileSearchUsageAndTrash() throws {
+        let fm = FileManager.default
+        let home = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? fm.removeItem(at: home) }
+
+        func write(_ name: String) throws -> URL {
+            let url = home.appendingPathComponent(name)
+            try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data(repeating: 5, count: 16_384).write(to: url)
+            return url
+        }
+
+        let raw = try write("Pictures/Exports/trip.mp4")
+        let original = try write("Pictures/Travel.PHOTOSLIBRARY/originals/trip.mp4")
+        let archive = try write("Backups/iPhoto.migratedphotolibrary/masters/trip.mp4")
+        let service = try write("Library/Containers/com.apple.Photos/Data/trip.mp4")
+        let extensionless = try write("Pictures/iPhoto Library/Masters/trip.mp4")
+        let photoBooth = try write("Pictures/Photo Booth Library/Pictures/trip.mp4")
+        let systemData = try write("Library/Photos/Libraries/trip.mp4")
+        try write("Pictures/Photos/normal.jpg")
+        var issues: [String] = []
+        let inventory = FolderScan.inventory(home: home, days: 0, minimumBytes: 1, issue: { issues.append($0) }, progress: { _ in })
+        let query = FolderScan.FileQuery(name: "trip", folder: nil, videosOnly: true)
+        XCTAssertEqual(inventory.index.page(query, home: home.path, excluding: []).map(\.id), [raw.path])
+        XCTAssertTrue(inventory.items.contains { $0.name == "~/Pictures/Photos/normal.jpg" })
+        XCTAssertNil(FolderScan.fingerprint(of: original.path, home: home))
+        XCTAssertNil(FolderScan.fingerprint(of: home.appendingPathComponent("Backups").path, home: home))
+        XCTAssertNil(AppInventory.measure(service.deletingLastPathComponent(), issue: { issues.append($0) }))
+        XCTAssertNil(AppInventory.measure(home.appendingPathComponent("Pictures"), issue: { issues.append($0) }))
+        XCTAssertEqual(Trash.refusal(original.path, home: home.path), .notAllowed)
+        XCTAssertEqual(Trash.refusal(archive.path, home: home.path), .notAllowed)
+        XCTAssertEqual(Trash.refusal(service.path, home: home.path), .notAllowed)
+        XCTAssertEqual(Trash.refusal(extensionless.path, home: home.path), .notAllowed)
+        XCTAssertEqual(Trash.refusal(photoBooth.path, home: home.path), .notAllowed)
+        XCTAssertEqual(Trash.refusal(systemData.path, home: home.path), .notAllowed)
+        XCTAssertNil(Trash.refusal(raw.path, home: home.path))
+
+        let usage = DiskUsage.rows(home: home, extra: [service.deletingLastPathComponent().path],
+                                   minimumBytes: 1, issue: { issues.append($0) })
+        XCTAssertFalse(usage.contains { PhotoLibrary.excludesPath($0.path) })
+        XCTAssertEqual(usage.first { $0.path == home.path }?.bytes, 32_768)
+        XCTAssertEqual(usage.first { $0.path == home.path }?.complete, false)
+        XCTAssertTrue(issues.isEmpty)
+    }
+
     func testTopmostFoldersDatesProtectedPathsAndInstaller() throws {
         let fm = FileManager.default
         let home = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)

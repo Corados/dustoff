@@ -101,6 +101,7 @@ struct Item: Identifiable {
     /// `.all`은 주의 표시가 없는 경로가 모두 담긴 상태다. 주의 경로는 상세에서 직접 골라야 담긴다.
     /// 주의 없는 경로가 하나도 없는 항목은 전부 골랐을 때만 `.all`이다.
     var selection: Selection {
+        if paths.count == 1 { return paths[0].included ? .all : .none }
         let plain = paths.filter { $0.caution == nil }
         if (plain.isEmpty ? paths : plain).allSatisfy(\.included) { return .all }
         return paths.contains(where: \.included) ? .partial : .none
@@ -120,7 +121,7 @@ struct Item: Identifiable {
 }
 
 @MainActor @Observable final class Model {
-    let volume: StorageVolume?
+    private(set) var volumes: [StorageVolume] = []
     var items: [Item] = []
     var category: Category? = .overview {
         didSet {
@@ -138,11 +139,60 @@ struct Item: Identifiable {
     }
     var sortOrder = [KeyPathComparator(\Item.total, order: .reverse)]
 
-    var isScanning = false
-    /// 스캔이 어디까지 왔는지. 스캔 중이 아니거나 알 수 없으면 nil.
-    var progress: ScanProgress?
+    @Observable final class ScanActivity {
+        var progress: ScanProgress?
+        private let deviceCount: Int
+        private var deviceSteps: [String: ScanProgress] = [:]
+
+        init(progress: ScanProgress? = nil, deviceCount: Int = 1) {
+            self.progress = progress
+            self.deviceCount = deviceCount
+        }
+
+        var fraction: Double? {
+            if deviceCount == 1 { return progress?.fraction }
+            guard !deviceSteps.isEmpty else { return nil }
+            return deviceSteps.values.reduce(0) { $0 + ($1.fraction ?? 0) } / Double(deviceCount)
+        }
+
+        func report(_ step: ScanProgress, device: String = "", name: String = "") {
+            let previous = deviceCount == 1 ? progress : deviceSteps[device]
+            if let previous, step.done < previous.done || step.visited < previous.visited { return }
+            guard deviceCount > 1 else { progress = step; return }
+            deviceSteps[device] = step
+            let completed = deviceSteps.values.count { $0.fraction == 1 }
+            let current = step.current.isEmpty ? name : name + " · " + step.current
+            progress = ScanProgress(done: completed, total: deviceCount, current: current,
+                                    visited: deviceSteps.values.reduce(0) { $0 + $1.visited })
+        }
+    }
+
+    nonisolated static let scanGroups: [Category] = [.apps, .folders, .leftovers, .usage]
+    private var queuedScans: Set<Category> = []
+    let folderAccess: FolderAccess
+    var needsFolderSetup: Bool { queuedScans.contains(.folders) && !folderAccess.configured }
+    func awaitsAccess(_ tab: Category) -> Bool { needsFolderSetup && [.folders, .files, .usage].contains(tab) }
+    var activeScans: [Category: ScanActivity] = [:]
+    var isScanning: Bool { !activeScans.isEmpty || queuedScans.contains { !awaitsAccess($0) } }
+    var progress: ScanProgress? {
+        if category == .overview || category == nil {
+            for lead in [Category.folders, .apps, .usage, .leftovers] {
+                if let step = activeScans[lead]?.progress, !step.current.isEmpty { return step }
+            }
+            return nil
+        }
+        return scanGroup.first.flatMap { activeScans[$0]?.progress }
+    }
+    var scanFraction: Double? {
+        if category != .overview && category != nil { return scanGroup.first.flatMap { activeScans[$0]?.fraction } }
+        let sum = investigationTabs.reduce(0.0) { partial, tab in
+            let lead = tab == .files ? Category.folders : tab
+            if let activity = activeScans[lead] { return partial + (activity.fraction ?? 0) }
+            return partial + (isScanned(tab) ? 1 : 0)
+        }
+        return sum > 0 ? sum / Double(investigationTabs.count) : nil
+    }
     var showAllApps = false
-    var refresh = 0
     var isExample = false
     /// 이보다 작은 항목은 목록에서 숨긴다.
     var minimumBytes: Int64 = 100_000_000
@@ -168,35 +218,43 @@ struct Item: Identifiable {
 
     private func key(for category: Category?) -> String {
         let lead = group(of: category).first
-        return "\(lead?.rawValue ?? "none")/\(lead == .folders ? thresholdDays : 0)/\(refresh)"
+        return "\(lead?.rawValue ?? "none")/\(lead == .folders ? thresholdDays : 0)"
     }
 
     /// 같은 조건에서 끝낸 스캔은 다시 실행하지 않는다.
     var scanKey: String { key(for: category) }
 
-    private(set) var scanningGroup: Category?
-    var inventoryKey: String { "\(thresholdDays)/\(refresh)" }
+    let investigationTabs: [Category] = [.apps, .folders, .files, .leftovers, .usage]
 
-    var scanningVisibleList: Bool {
-        guard isScanning else { return false }
-        guard let scanningGroup else { return true }
-        return category == .overview ? scanningGroup != .usage : scanGroup.contains(scanningGroup)
+    private func volume(for path: String) -> StorageVolume? {
+        volumes.first { $0.contains(path) }
     }
 
-    func scanAll(home: URL = FileManager.default.homeDirectoryForCurrentUser, roots: [URL]? = nil, indexed: Set<String>? = nil) async {
-        if let volume {
-            if volume.isMounted { await scan(home: volume.url, destination: .folders) }
-            return
-        }
-        for destination in [Category.apps, .folders, .leftovers, .usage] {
-            guard !Task.isCancelled else { return }
-            await scan(home: home, roots: roots, indexed: indexed, destination: destination)
-        }
+    func updateVolumes(_ mounted: [StorageVolume]) {
+        let removed = Set(volumes).subtracting(mounted)
+        if !Set(mounted).subtracting(volumes).isEmpty { finished[.folders] = nil }
+        volumes = mounted
+        guard !removed.isEmpty else { return }
+        func detached(_ path: String) -> Bool { removed.contains { $0.contains(path) } }
+        items.removeAll { detached($0.id) }
+        fileIndex.directories = fileIndex.directories.filter { !detached($0.key) }
+        reviewPaths = reviewPaths.filter { !detached($0) }
+        highlightedRows = highlightedRows.filter { !detached($0) }
+        problems[.folders]?.removeAll(where: detached)
+        forgetStalePicks()
+        clearFilter()
     }
+
+    func isInvestigating(_ category: Category) -> Bool {
+        if category == .overview { return isScanning }
+        return group(of: category).first.map { activeScans[$0] != nil || (queuedScans.contains($0) && !awaitsAccess(category)) } ?? false
+    }
+
+    var scanningVisibleList: Bool { isInvestigating(category ?? .overview) }
 
     /// 이 범주의 스캔이 지금 조건(기준 기간, 다시 스캔 요청)으로 끝나 있는지.
     func isScanned(_ category: Category) -> Bool {
-        if category == .overview { return volume == nil ? [Category.apps, .folders, .leftovers].allSatisfy(isScanned) : isScanned(.files) }
+        if category == .overview { return [Category.apps, .folders, .leftovers].allSatisfy(isScanned) }
         guard let lead = group(of: category).first else { return true }
         return isExample || finished[lead] == key(for: category)
     }
@@ -210,12 +268,15 @@ struct Item: Identifiable {
         return scanGroup.first.flatMap { problems[$0] } ?? []
     }
 
+    private func meetsSizeFloor(_ item: Item) -> Bool { item.total >= minimumBytes || volume(for: item.id) != nil }
+
     private func eligible(_ item: Item) -> Bool {
-        !item.protectedApp && (item.total >= minimumBytes || (item.category == .files && item.requestedFile)) && !isKept(item)
+        !item.protectedApp && (meetsSizeFloor(item) || (item.category == .files && item.requestedFile)) && !isKept(item)
     }
 
     /// 보관한 것 자신, 보관한 폴더 안에 든 것, 보관한 것을 통째로 데려갈 상위 폴더.
     func isKept(_ item: Item) -> Bool {
+        guard !kept.isEmpty else { return false }
         if kept[item.keepKey] != nil { return true }
         guard item.category == .folders || item.category == .files else { return false }
         let path = item.paths[0].path
@@ -230,23 +291,30 @@ struct Item: Identifiable {
     }
 
     /// 날짜 기록이 없는 항목. 목록에는 "알 수 없음"으로 보여주되 요약 숫자에는 넣지 않는다.
-    func unknown(_ category: Category) -> [Item] { all(category).filter { canSelect($0) && $0.lastDate == nil } }
+    func unknown(_ category: Category) -> [Item] { all(category).filter { $0.lastDate == nil && canSelect($0) } }
 
     func listed(_ category: Category) -> [Item] { stale(category) + unknown(category) }
     func inventoryRows(_ category: Category) -> [Item] {
-        if category == .overview { return items.filter { canSelect($0) && $0.total >= minimumBytes } }
-        return listed(category).filter { $0.total >= minimumBytes }
+        if category == .overview { return items.filter { canSelect($0) && meetsSizeFloor($0) } }
+        return listed(category).filter(meetsSizeFloor)
+    }
+
+    var unsortedVisible: [Item] {
+        if let resultIDs {
+            return items.filter { resultIDs.contains($0.id) && canSelect($0) }
+        }
+        return showAllApps && category == .apps ? all(.apps) : inventoryRows(category ?? .overview)
     }
 
     var visible: [Item] {
-        if let resultIDs {
-            let matches = items.filter { resultIDs.contains($0.id) && canSelect($0) }.sorted(using: sortOrder)
-            if fileQuery != nil && sortOrder == [KeyPathComparator(\Item.total, order: .reverse)] {
-                return matches.sorted { FolderScan.FileKind(name: $0.id).rawValue < FolderScan.FileKind(name: $1.id).rawValue }
+        let rows = unsortedVisible
+        if sortOrder == [KeyPathComparator(\Item.total, order: .reverse)] {
+            let sorted = rows.sorted { $0.total > $1.total }
+            if fileQuery != nil, resultIDs != nil {
+                return sorted.sorted { FolderScan.FileKind(name: $0.id).rawValue < FolderScan.FileKind(name: $1.id).rawValue }
             }
-            return matches
+            return sorted
         }
-        let rows = showAllApps && category == .apps ? all(.apps) : inventoryRows(category ?? .overview)
         return rows.sorted(using: sortOrder)
     }
 
@@ -260,7 +328,11 @@ struct Item: Identifiable {
 
     /// 기준 기간을 바꿔 목록에서 사라진 항목은 경로가 담겨 있어도 정리 대상에서 빠진다.
     var selected: [Item] {
-        [Category.apps, .folders, .files, .leftovers].flatMap(listed).filter { $0.selection != .none }
+        let checked = items.filter { $0.paths.contains(where: \.included) && canSelect($0) }
+        return [Category.apps, .folders, .files, .leftovers].flatMap { category in
+            let rows = checked.filter { $0.category == category }
+            return rows.filter { $0.lastDate != nil } + rows.filter { $0.lastDate == nil }
+        }
     }
 
     /// 고른 경로. 같은 경로와, 함께 고른 폴더 안에 든 경로는 한 번만 센다.
@@ -271,8 +343,9 @@ struct Item: Identifiable {
     }
 
     nonisolated static func hasAncestor(of path: String, in paths: Set<String>) -> Bool {
+        guard !paths.isEmpty else { return false }
         var prefix = path[...]
-        while let slash = prefix.lastIndex(of: "/"), slash != prefix.startIndex {
+        while let slash = prefix.utf8.lastIndex(of: 0x2f), slash != prefix.startIndex {
             prefix = prefix[..<slash]
             if paths.contains(String(prefix)) { return true }
         }
@@ -313,15 +386,21 @@ struct Item: Identifiable {
         focusedID = matches.first?.id
     }
 
-    func findFiles(_ query: FolderScan.FileQuery, home: URL, isCurrent: () -> Bool = { true }) async -> Bool {
-        guard !isConfirming, scanningGroup != .folders, volume?.isMounted != false else { return false }
-        if let folder = query.folder, folder != volume?.url.path {
-            let prefix = home.standardizedFileURL.path + "/"
-            guard folder.hasPrefix(prefix),
-                  folder.dropFirst(prefix.count).split(separator: "/", omittingEmptySubsequences: false)
-                    .allSatisfy({ !$0.isEmpty && !$0.hasPrefix(".") }),
+    func findFiles(_ query: FolderScan.FileQuery, home: URL = FileManager.default.homeDirectoryForCurrentUser,
+                   isCurrent: () -> Bool = { true }) async -> Bool {
+        guard !isConfirming, !isInvestigating(.folders) else { return false }
+        if let folder = query.folder {
+            let volume = volume(for: folder)
+            let root = volume?.url.path ?? home.standardizedFileURL.path
+            guard volume?.isMounted != false, !PhotoLibrary.excludesPath(folder),
                   !kept.keys.contains(where: { folder == $0 || folder.hasPrefix($0 + "/") })
             else { return false }
+            if volume == nil || folder != root {
+                let prefix = root + "/"
+                guard folder.hasPrefix(prefix), folder.dropFirst(prefix.count).split(separator: "/", omittingEmptySubsequences: false)
+                    .allSatisfy({ !$0.isEmpty && !$0.hasPrefix(".") })
+                else { return false }
+            }
         }
         if fileQuery == query {
             fileSearchID = UUID()
@@ -339,10 +418,11 @@ struct Item: Identifiable {
                     bytes: item.total, modified: item.lastDate ?? .distantPast, fileID: item.paths[0].fileID, kind: .init(name: item.id)))
             }
         }
-        let excluded = Set(kept.keys.filter { $0.hasPrefix("/") }).union(movedSinceScan)
+        let disconnected = volumes.filter { !$0.isMounted }.map { $0.url.path }
+        let excluded = Set(kept.keys.filter { $0.hasPrefix("/") }).union(movedSinceScan).union(disconnected)
         let worker = Task.detached(priority: .userInitiated) { [index] in index.page(query, home: home.path, excluding: excluded) }
         let matches = await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
-        guard !Task.isCancelled, isCurrent(), fileSearchID == id, !isConfirming, scanningGroup != .folders, key == self.key(for: .files), volume?.isMounted != false else { return false }
+        guard !Task.isCancelled, isCurrent(), fileSearchID == id, !isConfirming, !isInvestigating(.folders), key == self.key(for: .files) else { return false }
         presentFiles(matches, query: query)
         return true
     }
@@ -363,10 +443,12 @@ struct Item: Identifiable {
         return listed(.files).filter { reviewPaths.contains($0.id) && !$0.paths[0].included }
     }
 
-    /// 검토 행은 체크 여부가 바뀌어도 같은 위치에 남는다.
+    @ObservationIgnored private var reviewOrder: [String] = []
+
+    /// 체크 상태만 바뀌면 같은 경로들을 Finder 순서로 다시 정렬할 필요가 없다.
     var reviewEntries: [PathEntry] {
         var rows: [String: PathEntry] = [:]
-        for item in items where canSelect(item) {
+        for item in items where item.paths.contains(where: { $0.included || reviewPaths.contains($0.path) }) && canSelect(item) {
             for entry in item.paths where entry.included || reviewPaths.contains(entry.path) {
                 if var previous = rows[entry.path] {
                     previous.included = previous.included || entry.included
@@ -375,7 +457,10 @@ struct Item: Identifiable {
                 } else { rows[entry.path] = entry }
             }
         }
-        return rows.values.sorted { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
+        if rows.count != reviewOrder.count || reviewOrder.contains(where: { rows[$0] == nil }) {
+            reviewOrder = rows.keys.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+        }
+        return reviewOrder.compactMap { rows[$0] }
     }
 
     func dismissReviewPath(_ path: String) {
@@ -386,51 +471,85 @@ struct Item: Identifiable {
 
     func setReviewChecks(_ paths: Set<String>, to on: Bool) {
         guard !isConfirming, !paths.isEmpty else { return }
-        var changed = Set<String>()
-        for i in items.indices where canSelect(items[i]) {
-            for j in items[i].paths.indices where paths.contains(items[i].paths[j].path) {
-                changed.insert(items[i].paths[j].path)
-                items[i].paths[j].included = on
-            }
-        }
-        reviewPaths.formUnion(changed)
-        assistantPicks.subtract(changed)
-    }
-
-    var visibleCheckState: Item.Selection {
-        let rows = visible.filter(canSelect)
-        let bulkRows = rows.filter { $0.paths.count == 1 || $0.paths.contains { $0.caution == nil } }
-        if !bulkRows.isEmpty && bulkRows.allSatisfy({ $0.selection == .all }) { return .all }
-        return rows.contains { $0.selection != .none } ? .partial : .none
-    }
-
-    func setRowChecks(_ ids: Set<Item.ID>, to on: Bool) {
-        if on {
-            addRowsToReview(ids)
-        } else {
-            let paths = visible.filter { ids.contains($0.id) && canSelect($0) }.flatMap { $0.paths.filter(\.included).map(\.path) }
-            setReviewChecks(Set(paths), to: false)
-        }
-    }
-
-    func addRowsToReview(_ ids: Set<Item.ID>) {
-        guard !isConfirming else { return }
-        let rows = visible.filter { ids.contains($0.id) && canSelect($0) }
-        var toCheck = Set<String>()
-        for row in rows {
-            for entry in row.paths {
-                if row.paths.count == 1 || entry.caution == nil {
-                    toCheck.insert(entry.path)
-                } else {
-                    // 한 행 안에 숨은 주의 경로는 검토 목록에 펼쳐 직접 확인하게 한다.
-                    reviewPaths.insert(entry.path)
+        var updated = items
+        var touched = Set<String>()
+        var changed = false
+        for i in updated.indices {
+            let item = updated[i]
+            guard canSelect(item) else { continue }
+            for (j, entry) in item.paths.enumerated() where paths.contains(entry.path) {
+                touched.insert(entry.path)
+                if entry.included != on {
+                    updated[i].paths[j].included = on
+                    changed = true
                 }
             }
         }
-        setReviewChecks(toCheck, to: true)
+        if changed { items = updated }
+        reviewPaths.formUnion(touched)
+        assistantPicks.subtract(touched)
     }
 
-    var focused: Item? { visible.first { $0.id == focusedID } }
+    /// nil이면 헤더 체크박스를 비활성화한다.
+    func headerCheckState(for rows: [Item]) -> Item.Selection? {
+        var hasSelectable = false
+        var hasBulkRow = false
+        var allChecked = true
+        var anyChecked = false
+        for item in rows where canSelect(item) {
+            hasSelectable = true
+            let state = item.selection
+            if item.paths.count == 1 || item.paths.contains(where: { $0.caution == nil }) {
+                hasBulkRow = true
+                if state != .all { allChecked = false }
+            }
+            if state != .none { anyChecked = true }
+            if anyChecked && !allChecked { return .partial }
+        }
+        guard hasSelectable else { return nil }
+        if hasBulkRow && allChecked { return .all }
+        return anyChecked ? .partial : Item.Selection.none
+    }
+
+    var visibleCheckState: Item.Selection { headerCheckState(for: unsortedVisible) ?? .none }
+
+    func toggleVisibleChecks() {
+        guard !isConfirming else { return }
+        let rows = unsortedVisible
+        guard let state = headerCheckState(for: rows) else { return }
+        setRowChecks(rows, to: state != .all)
+    }
+
+    func setRowChecks(_ ids: Set<Item.ID>, to on: Bool) {
+        guard !isConfirming else { return }
+        setRowChecks(unsortedVisible.filter { ids.contains($0.id) }, to: on)
+    }
+
+    private func setRowChecks(_ rows: [Item], to on: Bool) {
+        var paths = Set<String>()
+        var pending = Set<String>()
+        for row in rows where canSelect(row) {
+            for entry in row.paths {
+                if !on {
+                    if entry.included { paths.insert(entry.path) }
+                } else if row.paths.count == 1 || entry.caution == nil {
+                    paths.insert(entry.path)
+                } else {
+                    // 한 행 안에 숨은 주의 경로는 검토 목록에 펼쳐 직접 확인하게 한다.
+                    pending.insert(entry.path)
+                }
+            }
+        }
+        if !pending.isEmpty { reviewPaths.formUnion(pending) }
+        setReviewChecks(paths, to: on)
+    }
+
+    func addRowsToReview(_ ids: Set<Item.ID>) { setRowChecks(ids, to: true) }
+
+    var focused: Item? {
+        guard let focusedID else { return nil }
+        return unsortedVisible.first { $0.id == focusedID }
+    }
 
     func index(of id: Item.ID) -> Int? { items.firstIndex { $0.id == id } }
 
@@ -464,7 +583,7 @@ struct Item: Identifiable {
         let owners = items.filter { $0.paths.contains { $0.path == path } }
         guard !owners.isEmpty else { return .unknown }
         guard owners.allSatisfy(canSelect) else { return .blocked }
-        if volume != nil { return .caution("외장 저장 장치의 원본일 수 있음") }
+        if volume(for: path) != nil { return .caution("외장 저장 장치의 원본일 수 있음") }
         if let caution = owners.flatMap(\.paths).first(where: { $0.path == path && $0.caution != nil })?.caution {
             return .caution(caution)
         }
@@ -553,116 +672,152 @@ struct Item: Identifiable {
         for path in items[index].paths.indices { items[index].paths[path].included = false }
     }
 
-    func scan(home: URL = FileManager.default.homeDirectoryForCurrentUser,
-              roots: [URL]? = nil, indexed: Set<String>? = nil, destination: Category? = nil) async {
-        let target = destination ?? category ?? .overview
-        if target == .overview {
-            await scanAll(home: home, roots: roots, indexed: indexed)
-            return
+    func scanReadyAtLaunch(home: URL = FileManager.default.homeDirectoryForCurrentUser, roots: [URL]? = nil,
+                           indexed: Set<String>? = nil, mounted: () -> [StorageVolume] = StorageVolume.mounted) async {
+        let ready = Self.scanGroups.filter { queuedScans.contains($0) && !awaitsAccess($0) }
+        guard !ready.isEmpty else { return }
+        if ready.contains(.folders) {
+            folderAccess.restore()
+            updateVolumes(mounted())
         }
+        await scanAll(home: home, roots: roots, indexed: indexed, categories: ready)
+    }
+
+    func scanAll(home: URL = FileManager.default.homeDirectoryForCurrentUser, roots: [URL]? = nil, indexed: Set<String>? = nil,
+                 categories: [Category] = Model.scanGroups) async {
+        await withTaskGroup(of: Void.self) { jobs in
+            for category in categories {
+                jobs.addTask { await self.scan(home: home, roots: roots, indexed: indexed, destination: category) }
+            }
+        }
+    }
+
+    func scan(home: URL = FileManager.default.homeDirectoryForCurrentUser,
+              roots: [URL]? = nil, indexed: Set<String>? = nil, destination: Category? = nil, force: Bool = false) async {
+        let target = destination ?? category ?? .overview
         let group = group(of: target)
         let key = key(for: target)
-        guard !Task.isCancelled, let lead = group.first, !isExample, finished[lead] != key else { return }
-        isScanning = true
-        scanningGroup = lead
-        let id = UUID()
-        scanID = id
-        if lead == .folders { fileIndex = FolderScan.FileIndex() }
+        guard !Task.isCancelled, !isConfirming, !isExample, !awaitsAccess(target), investigationTabs.contains(target),
+              let lead = group.first, activeScans[lead] == nil, force || finished[lead] != key else { return }
+        let volumes = self.volumes
+        finished[lead] = nil
+        let activity = ScanActivity(deviceCount: lead == .folders ? volumes.count + 1 : 1)
+        activeScans[lead] = activity
+        queuedScans.remove(lead)
+        defer { activeScans[lead] = nil }
+        if lead == .folders {
+            fileIndex = FolderScan.FileIndex()
+            movedSinceScan.removeAll()
+        }
         items.removeAll { group.contains($0.category) }
         reviewPaths.formIntersection(items.flatMap { $0.paths.map(\.path) })
-        if group.contains(.files), fileQuery != nil { clearFilter() }
+        if group.contains(.files) {
+            if fileQuery != nil { clearFilter() }
+            else { fileSearchID = UUID() }
+        }
         forgetStalePicks()
         if lead == .usage { usage = [] }
         problems[lead] = []
         if let focusedID, !items.contains(where: { $0.id == focusedID }) { self.focusedID = nil }
-        progress = nil
         let days = thresholdDays
         let minimumBytes = minimumBytes
-        let reports = defaults.dictionary(forKey: AppUsage.reportKey) as? [String: Date] ?? [:]
-        let seenFolders = Snapshots.ids(prefix: "folders/", defaults: defaults)
+        let seenFolders = lead == .usage ? Snapshots.ids(prefix: "folders/", defaults: defaults) : []
         let library = home.appending(path: "Library")
         let roots = roots ?? [URL(filePath: "/Applications"), home.appending(path: "Applications")]
         let worker = Task.detached(priority: .utility) { () -> [String] in
             var unread = Set<String>()
             let issue: (String) -> Void = { unread.insert($0) }
-            // 끝난 뒤에 늦게 도착한 알림이 진행 표시를 되살리지 않게, 이 스캔이 아직 도는 중일 때만 반영한다.
             let report: (ScanProgress) -> Void = { step in
-                Task { @MainActor in if self.scanID == id, self.isScanning { self.progress = step } }
+                Task { @MainActor in activity.report(step) }
             }
             switch lead {
             case .folders:
-                let inventory = FolderScan.inventory(home: home, days: days, minimumBytes: minimumBytes, issue: issue, progress: report)
-                guard !Task.isCancelled else { return [] }
-                await MainActor.run {
-                    guard self.scanID == id else { return }
-                    self.fileIndex = inventory.index
-                    self.movedSinceScan.removeAll()
-                    self.items += inventory.items
-                    self.forgetStalePicks()
+                await withTaskGroup(of: VolumeInventory.self) { scans in
+                    for volume in [nil] + volumes.map(Optional.some) {
+                        scans.addTask {
+                            guard !Task.isCancelled, volume?.isMounted != false else { return nil }
+                            var issues = Set<String>()
+                            let root = volume?.url ?? home
+                            let inventory = FolderScan.inventory(home: root, days: days,
+                                                                 minimumBytes: volume == nil ? minimumBytes : 0, external: volume != nil,
+                                                                 issue: { issues.insert($0) }) { step in
+                                Task { @MainActor in activity.report(step, device: root.path, name: volume?.name ?? "이 Mac") }
+                            }
+                            return (volume, inventory.items, inventory.index, issues)
+                        }
+                    }
+                    for await result in scans {
+                        guard !Task.isCancelled, let (volume, items, index, issues) = result else { continue }
+                        let accepted = await MainActor.run {
+                            guard !Task.isCancelled else { return false }
+                            if let volume, !self.volumes.contains(volume) || !volume.isMounted { return false }
+                            self.fileIndex.directories.merge(index.directories) { _, newer in newer }
+                            self.items += items
+                            return true
+                        }
+                        if accepted { unread.formUnion(issues) }
+                    }
                 }
             case .leftovers:
                 // 앱 색인이 비어 있으면 무엇이 설치돼 있는지 알 수 없으므로 판단하지 않는다.
                 let known = indexed ?? AppInventory.indexedIdentifiers()
                 let apps = known.isEmpty ? [] : AppInventory.urls(roots: roots, issue: issue)
                 let installed = known.union(apps.compactMap(AppInventory.identifier))
-                let found = known.isEmpty ? [] : Leftovers.items(library: library, installed: installed, issue: issue)
+                let found = known.isEmpty ? [] : Leftovers.items(library: library, installed: installed, issue: issue, progress: report)
                 await MainActor.run {
-                    guard self.scanID == id else { return }
+                    guard !Task.isCancelled else { return }
                     self.leftoversUnavailable = known.isEmpty
                     // Spotlight가 놓친 앱도 LaunchServices는 알 수 있다.
                     self.items += found.filter { NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0.name) == nil }
                 }
             case .usage:
                 let rows = DiskUsage.rows(home: home, extra: seenFolders, minimumBytes: minimumBytes, issue: issue, progress: report)
-                await MainActor.run { if self.scanID == id { self.usage = rows } }
+                await MainActor.run { if !Task.isCancelled { self.usage = rows } }
             default:
                 let urls = AppInventory.urls(roots: roots, issue: issue)
+                var found: [Item] = []
                 for (index, app) in urls.enumerated() {
                     if Task.isCancelled { break }
                     report(ScanProgress(done: index, total: urls.count, current: app.deletingPathExtension().lastPathComponent))
                     let paths = AppInventory.paths(for: app, library: library, issue: issue)
+                    guard !paths.isEmpty else { continue }
                     let date = AppUsage.spotlight(app)
                     let identifier = AppInventory.identifier(app)
                     let activity = AppUsage.activity(identifier: identifier, home: home)
-                    await MainActor.run {
-                        guard self.scanID == id else { return }
-                        if !paths.isEmpty {
-                            var item = Item(category: .apps, name: app.deletingPathExtension().lastPathComponent,
-                                            lastDate: date, spotlightDate: date, relatedActivity: activity, bundleID: identifier, paths: paths)
-                            AppUsage.update(&item, report: reports[item.id], running: AppUsage.running(item.id), activation: self.activations[item.id])
-                            if identifier?.hasPrefix("com.apple.") == true { item.protectedApp = true }
-                            self.items.append(item)
+                    found.append(Item(category: .apps, name: app.deletingPathExtension().lastPathComponent, lastDate: date,
+                                      spotlightDate: date, relatedActivity: activity, bundleID: identifier,
+                                      protectedApp: identifier?.hasPrefix("com.apple.") == true, paths: paths))
+                }
+                await MainActor.run { [found] in
+                    guard !Task.isCancelled else { return }
+                    let activations = self.activations
+                    let reports = self.defaults.dictionary(forKey: AppUsage.reportKey) as? [String: Date] ?? [:]
+                    let running = Set(NSWorkspace.shared.runningApplications.compactMap { $0.bundleURL?.standardizedFileURL.path })
+                    let copies = Dictionary(grouping: found.compactMap(\.bundleID), by: { $0 }).filter { $0.value.count > 1 }
+                    self.items += found.map { item in
+                        var app = item
+                        AppUsage.update(&app, report: reports[item.id], running: running.contains(item.id), activation: activations[item.id])
+                        // 함께 쓰는 파일에는 목록에서 선택할 수 있게 되기 전에 주의 표시를 단다.
+                        if let id = app.bundleID, copies[id] != nil {
+                            for index in app.paths.indices.dropFirst() where app.paths[index].caution == nil {
+                                app.paths[index].caution = "같은 앱의 다른 설치본이 쓸 수 있음"
+                            }
                         }
+                        return app
                     }
                 }
             }
             return unread.sorted()
         }
         let unread = await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
-        guard scanID == id else { return }
-        problems[lead] = unread
-        isScanning = false
-        scanningGroup = nil
-        progress = nil
-        guard !Task.isCancelled else { return }
-        finished[lead] = key
-        if lead == .apps { cautionSharedFiles() }
-        if volume == nil {
-            if lead == .usage { recordUsageSnapshot() } else { group.forEach { recordSnapshot(of: $0) } }
-        }
+        let removed = Set(volumes).subtracting(self.volumes)
+        problems[lead] = unread.filter { path in !removed.contains { $0.contains(path) } }
+        guard !Task.isCancelled, key == self.key(for: target) else { return }
+        if lead != .folders || Set(self.volumes).isSubset(of: Set(volumes)) { finished[lead] = key }
+        if lead == .usage { recordUsageSnapshot() } else { group.forEach { recordSnapshot(of: $0) } }
     }
 
-    /// 같은 번들 ID의 앱이 둘 이상이면 관련 파일을 서로 함께 쓰므로, 행 체크로는 담기지 않게 한다.
-    private func cautionSharedFiles() {
-        let copies = Dictionary(grouping: all(.apps).compactMap(\.bundleID), by: { $0 }).filter { $0.value.count > 1 }
-        for index in items.indices where items[index].category == .apps && copies[items[index].bundleID ?? ""] != nil {
-            for path in items[index].paths.indices.dropFirst() where items[index].paths[path].caution == nil {
-                items[index].paths[path].caution = "같은 앱의 다른 설치본이 쓸 수 있음"
-            }
-        }
-    }
-
-    private var scanID: UUID?
+    private typealias VolumeInventory = (StorageVolume?, [Item], FolderScan.FileIndex, Set<String>)?
 
     // MARK: 휴지통
 
@@ -672,6 +827,7 @@ struct Item: Identifiable {
         var bytes: Int64 = 0
         /// 되돌리기를 시도한 결과인지. 이때 `failed`는 되돌리지 못한 경로다.
         var undone = false
+        var affectedGroups: Set<Category> = []
     }
 
     /// 방금 한 이동의 결과. 하단에 보여주고 되돌리기에 쓴다.
@@ -686,18 +842,22 @@ struct Item: Identifiable {
         if let confirmed, Set(selectedEntries.map(\.path)) != confirmed { return false }
         // 합계와 확인 시트에 보인 바로 그 경로 목록만 옮긴다.
         let sizes = Dictionary(selectedEntries.map { ($0.path, $0.bytes) }, uniquingKeysWith: { first, _ in first })
-        let homeURL = volume?.url ?? URL(fileURLWithPath: home, isDirectory: true)
         let groups = selected.map { item in
-            Trash.Group(targets: item.paths.filter { $0.included && sizes[$0.path] != nil }.map { target($0, in: item, home: homeURL) },
-                        app: item.category == .apps ? item.paths[0].path : nil)
+            let volume = volume(for: item.id)
+            let root = volume?.url ?? URL(fileURLWithPath: home, isDirectory: true)
+            return Trash.Group(targets: item.paths.filter { $0.included && sizes[$0.path] != nil }.map { target($0, in: item, home: root) },
+                               app: item.category == .apps ? item.paths[0].path : nil, volume: volume)
         }
-        let outcome = Trash.move(groups, home: home, volume: volume, isRunning: { AppUsage.running($0) }, mover: mover)
+        let outcome = Trash.move(groups, home: home, isRunning: { AppUsage.running($0) }, mover: mover)
         let gone = outcome.moved.map(\.original)
         if !gone.isEmpty {
             movedSinceScan.formUnion(gone)
             fileSearchID = UUID()
         }
         func isGone(_ path: String) -> Bool { gone.contains { path == $0 || path.hasPrefix($0 + "/") } }
+        let affectedGroups = Set(items.compactMap { item in
+            item.paths.contains { isGone($0.path) } ? group(of: item.category).first : nil
+        })
         items = items.compactMap { item in
             var item = item
             let appGone = item.category == .apps && isGone(item.paths[0].path)
@@ -710,7 +870,7 @@ struct Item: Identifiable {
         reviewPaths = reviewPaths.filter { !isGone($0) }
         forgetStalePicks()
         lastMove = MoveResult(moved: outcome.moved, failed: outcome.failed,
-                              bytes: gone.reduce(0) { $0 + (sizes[$1] ?? 0) })
+                              bytes: gone.reduce(0) { $0 + (sizes[$1] ?? 0) }, affectedGroups: affectedGroups)
         return true
     }
 
@@ -724,11 +884,15 @@ struct Item: Identifiable {
             let scanned = FolderScan.Fingerprint(bytes: entry.bytes, newest: item.lastDate)
             target.changed = { FolderScan.fingerprint(of: entry.path, home: home) != scanned }
         case .apps where entry.path == item.paths[0].path:
-            target.changed = { AppInventory.identifier(URL(fileURLWithPath: entry.path)) != item.bundleID }
+            target.changed = {
+                let url = URL(fileURLWithPath: entry.path)
+                return AppInventory.identifier(url) != item.bundleID || AppInventory.measure(url, issue: { _ in }) == nil
+            }
         default:
             // 앱이 남긴 파일: 스캔한 뒤에 무언가 이곳에 썼다면 그 사이 쓰였다는 뜻이다.
             target.changed = {
-                AppInventory.measure(URL(fileURLWithPath: entry.path), issue: { _ in })?.modified != entry.modified
+                guard let measured = AppInventory.measure(URL(fileURLWithPath: entry.path), issue: { _ in }) else { return true }
+                return measured.modified != entry.modified
             }
         }
         return target
@@ -736,10 +900,10 @@ struct Item: Identifiable {
 
     func undoLastMove() {
         guard let move = lastMove else { return }
-        let failures = Trash.restore(move.moved, volume: volume)
+        let failures = Trash.restore(move.moved)
         lastMove = failures.isEmpty ? nil : MoveResult(failed: failures, undone: true)
         clearFilter()
-        refresh += 1
+        for group in move.affectedGroups.union([.usage]) { finished[group] = nil }
     }
 
     // MARK: 계속 보관
@@ -749,10 +913,10 @@ struct Item: Identifiable {
     /// "계속 보관"으로 표시한 항목의 id와 이름. 검토 목록과 합계에서 빠지고 고를 수 없다.
     private(set) var kept: [String: String]
 
-    init(defaults: UserDefaults = .standard, volume: StorageVolume? = nil) {
+    init(defaults: UserDefaults = .standard, preparingLaunch: Bool = false) {
         self.defaults = defaults
-        self.volume = volume
-        if volume != nil { minimumBytes = 0 }
+        folderAccess = FolderAccess(defaults: defaults)
+        if preparingLaunch { queuedScans = Set(Self.scanGroups) }
         kept = defaults.dictionary(forKey: Self.keptKey) as? [String: String] ?? [:]
     }
 
@@ -780,15 +944,21 @@ struct Item: Identifiable {
 
     /// 스캔이 끝나면 부른다. 이 범주의 크기를 기록하고, 기준 스캔과의 차이를 항목에 적는다.
     func recordSnapshot(of category: Category, now: Date = .now) {
-        let sizes = Dictionary(all(category).map { ($0.id, $0.total) }, uniquingKeysWith: { first, _ in first })
+        let sizes = Dictionary(all(category).filter { volume(for: $0.id) == nil }.map { ($0.id, $0.total) }, uniquingKeysWith: { first, _ in first })
         // 폴더 목록은 기준 기간에 따라 달라지므로 같은 기준끼리만 비교한다.
         let name = category == .folders ? "folders/\(thresholdDays)" : category.rawValue
         let baseline = Snapshots.rotate(name, sizes: sizes, now: now, defaults: defaults)
         baselines[category] = baseline?.date
-        for index in items.indices where items[index].category == category {
-            let item = items[index]
-            items[index].change = baseline.map { $0.sizes[item.id].map { .bytes(item.total - $0) } ?? .new }
+        var updated = items
+        var changed = false
+        for (index, item) in items.enumerated() where item.category == category && sizes[item.id] != nil {
+            let change: Item.Change? = baseline.map { $0.sizes[item.id].map { .bytes(item.total - $0) } ?? .new }
+            if item.change != change {
+                updated[index].change = change
+                changed = true
+            }
         }
+        if changed { items = updated }
     }
 }
 

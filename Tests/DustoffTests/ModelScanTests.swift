@@ -56,8 +56,143 @@ import XCTest
         return model
     }
 
-    private func scan(_ model: Model, indexed: Set<String> = ["com.other.app"]) async {
-        await model.scan(home: home, roots: [home.appendingPathComponent("Applications")], indexed: indexed)
+    private func scan(_ model: Model, indexed: Set<String> = ["com.other.app"], force: Bool = false) async {
+        await model.scan(home: home, roots: [home.appendingPathComponent("Applications")], indexed: indexed, force: force)
+    }
+
+    func testFirstLaunchWaitsForFolderChoiceThenRestoresBothLocationsOnRelaunch() async throws {
+        let documents = home.appendingPathComponent("Documents")
+        let downloads = home.appendingPathComponent("Downloads")
+        let local = try write("Documents/first.mov")
+        let other = try write("Downloads/second.mov")
+        let model = Model(defaults: prefs, preparingLaunch: true)
+        model.minimumBytes = 4_096
+        XCTAssertTrue(model.scanningVisibleList, "첫 화면부터 시작 예정인 조사를 표시한다")
+        XCTAssertTrue(model.awaitsAccess(.files))
+        await model.scanReadyAtLaunch(home: home, roots: [], indexed: ["com.other.app"]) {
+            XCTFail("접근 방식을 고르기 전에 외장 장치를 열지 않는다")
+            return []
+        }
+        XCTAssertTrue(model.isScanned(.apps))
+        XCTAssertTrue(model.isScanned(.leftovers))
+        XCTAssertFalse(model.isScanned(.files))
+        XCTAssertFalse(model.isScanned(.usage))
+        XCTAssertFalse(model.isScanning)
+        model.folderAccess.remember([])
+        XCTAssertTrue(model.needsFolderSetup)
+
+        model.folderAccess.remember([documents, downloads])
+        XCTAssertFalse(model.needsFolderSetup)
+        XCTAssertEqual(model.folderAccess.savedCount, 2)
+        await model.scanReadyAtLaunch(home: home, roots: [], indexed: ["com.other.app"], mounted: { [] })
+        XCTAssertEqual(Set(model.all(.files).map(\.id)), [local, other])
+        XCTAssertTrue(model.investigationTabs.allSatisfy(model.isScanned))
+        model.folderAccess.release(on: home)
+        XCTAssertTrue(model.folderAccess.active.isEmpty)
+
+        let relaunched = Model(defaults: prefs, preparingLaunch: true)
+        XCTAssertFalse(relaunched.needsFolderSetup)
+        await relaunched.scanReadyAtLaunch(home: home, roots: [], indexed: ["com.other.app"], mounted: { [] })
+        let restored = Set(relaunched.folderAccess.active.values.compactMap { FileID($0.path) })
+        XCTAssertEqual(restored, Set([documents, downloads].compactMap { FileID($0.path) }))
+        XCTAssertTrue(relaunched.investigationTabs.allSatisfy(relaunched.isScanned))
+        XCTAssertTrue(relaunched.selectedEntries.isEmpty)
+    }
+
+    func testCurrentPermissionsAndARejectedFolderChoice() throws {
+        let access = FolderAccess(defaults: prefs)
+        let album = home.appendingPathComponent("Pictures/Family.photoslibrary")
+        try write("Pictures/Family.photoslibrary/originals/image")
+        access.remember([album])
+        XCTAssertFalse(access.configured)
+        XCTAssertTrue(access.active.isEmpty)
+        XCTAssertEqual(access.savedCount, 0)
+        XCTAssertNotNil(access.notice)
+
+        access.useCurrentPermissions()
+        let relaunched = Model(defaults: prefs, preparingLaunch: true)
+        XCTAssertTrue(relaunched.folderAccess.configured)
+        XCTAssertFalse(relaunched.awaitsAccess(.usage))
+        XCTAssertTrue(relaunched.isInvestigating(.files))
+    }
+
+    func testProgressCombinesTheMacAndExternalDriveAndNeverRewindsOnALateReport() throws {
+        let model = model(.overview)
+        let scan = Model.ScanActivity(deviceCount: 2)
+        model.activeScans[.folders] = scan
+        XCTAssertNil(model.scanFraction)
+        scan.report(.init(done: 2, total: 4, current: "Documents", visited: 100), device: "home", name: "이 Mac")
+        scan.report(.init(done: 1, total: 4, current: "DCIM", visited: 10), device: "card", name: "SD")
+        XCTAssertEqual(model.progress?.current, "SD · DCIM")
+        XCTAssertEqual(model.progress?.visited, 110)
+        XCTAssertEqual(try XCTUnwrap(model.scanFraction), 0.15, accuracy: 0.001)
+        model.category = .files
+        scan.report(.init(done: 0, total: 4, current: "", visited: 0), device: "card", name: "SD")
+        XCTAssertEqual(model.scanFraction, 0.375)
+        scan.report(.init(done: 4, total: 4, current: "", visited: 120), device: "home", name: "이 Mac")
+        XCTAssertEqual(model.scanFraction, 0.625)
+    }
+
+    func testLaunchScanFillsAllListsAndIndexesConnectedDrivesWithoutSelectingAnything() async throws {
+        let file = try write("Documents/archive/launch.mov")
+        let albumFile = try write("Pictures/Family.photoslibrary/originals/private.mov")
+        let app = try makeApp("Tool.app", id: "com.example.tool")
+        try write("Library/Caches/com.gone.editor/blob")
+        let card = home.deletingLastPathComponent().appendingPathComponent("CARD")
+        try write("CARD/DCIM/launch.mov", size: 64)
+        try fm.moveItem(at: home.appendingPathComponent("CARD"), to: card)
+        let model = model(.overview)
+        model.updateVolumes([try XCTUnwrap(StorageVolume(url: card))])
+
+        await model.scanAll(home: home, roots: [home.appendingPathComponent("Applications")], indexed: ["com.other.app"])
+
+        for tab in model.investigationTabs { XCTAssertTrue(model.isScanned(tab), tab.title) }
+        XCTAssertFalse(model.isScanning)
+        XCTAssertEqual(model.category, .overview)
+        XCTAssertEqual(model.all(.apps).map(\.id), [app])
+        XCTAssertTrue(model.all(.folders).contains { $0.name == "~/Documents/archive" })
+        XCTAssertEqual(Set(model.inventoryRows(.files).map(\.id)), [file, card.appendingPathComponent("DCIM/launch.mov").path])
+        XCTAssertEqual(model.all(.leftovers).map(\.name), ["com.gone.editor"])
+        XCTAssertEqual(model.usageHome?.path, home.path)
+        XCTAssertFalse(model.usage.contains { PhotoLibrary.excludesPath($0.path) })
+        XCTAssertTrue(fm.fileExists(atPath: albumFile))
+        XCTAssertTrue(model.selectedEntries.isEmpty)
+        XCTAssertTrue(model.reviewEntries.isEmpty)
+    }
+
+    func testManualRefreshOnlyInvestigatesTheRequestedTab() async throws {
+        let existing = try write("Documents/archive/video.mov")
+        let app = try makeApp("Tool.app", id: "com.example.tool")
+        try write("Library/Caches/com.missing.tool/session.bin")
+        let model = model(.overview)
+
+        await scan(model, force: true)
+        XCTAssertTrue(model.items.isEmpty)
+        XCTAssertFalse(model.isScanned(.folders))
+
+        model.category = .folders
+        XCTAssertTrue(model.items.isEmpty)
+        XCTAssertFalse(model.isScanning)
+        await scan(model, force: true)
+        XCTAssertEqual(model.inventoryRows(.files).map(\.id), [existing])
+        XCTAssertTrue(model.isScanned(.folders))
+        XCTAssertFalse(model.isScanned(.apps))
+        XCTAssertFalse(model.isScanned(.leftovers))
+        XCTAssertFalse(model.isScanned(.usage))
+
+        model.category = .apps
+        model.thresholdDays = 0
+        await scan(model, force: true)
+        let newFile = try write("Documents/new.mov")
+        model.category = .files
+        await scan(model, force: true)
+        XCTAssertTrue(model.inventoryRows(.files).contains { $0.id == newFile })
+        XCTAssertTrue(model.isScanned(.apps))
+        XCTAssertEqual(model.all(.apps).map(\.id), [app])
+
+        model.showOverview()
+        XCTAssertTrue(model.visible.contains { $0.id == newFile })
+        XCTAssertFalse(model.isScanned(.usage))
     }
 
     func testOneWalkFillsFoldersAndBigFilesAndOtherListsSurviveIt() async throws {
@@ -82,29 +217,78 @@ import XCTest
         XCTAssertEqual(model.all(.folders).count, 1, "다른 범주를 스캔해도 이미 찾은 목록은 남는다")
     }
 
-    func testExternalScanListsSmallFilesAndRestrictsMovesToTheSelectedVolume() async throws {
-        let path = try write("CARD/DCIM/short.mp4", size: 40)
-        let outside = try write("Documents/outside.mp4")
-        let card = try XCTUnwrap(StorageVolume(url: home.appendingPathComponent("CARD")))
-        let model = Model(defaults: prefs, volume: card)
-        await model.scanAll(home: home, roots: [], indexed: [])
+    func testMacAndExternalFilesShareAListAndCanBeMovedAndRestoredTogether() async throws {
+        let internalFile = try write("Documents/clip.mp4", size: 24_576)
+        let smallInternal = try write("Documents/small-clip.mp4", size: 40)
+        let app = try makeApp("Tool.app", id: "com.example.tool")
+        let volumeURL = home.deletingLastPathComponent().appendingPathComponent("CARD")
+        try write("CARD/DCIM/clip.mp4", size: 40)
+        try fm.moveItem(at: home.appendingPathComponent("CARD"), to: volumeURL)
+        let externalFile = volumeURL.appendingPathComponent("DCIM/clip.mp4").path
+        let card = try XCTUnwrap(StorageVolume(url: volumeURL))
+        let model = model(.apps)
+        await scan(model)
+        model.minimumBytes = 8_192
+        model.updateVolumes([card])
+        model.category = .files
+        XCTAssertFalse(model.isScanned(.files))
+        await scan(model)
 
-        XCTAssertEqual(model.inventoryRows(.files).map(\.id), [path])
-        XCTAssertNotNil(model.assistantRefusal(for: path))
-        XCTAssertEqual(Trash.refusal(outside, home: home.path, volume: card), .notAllowed)
+        XCTAssertEqual(Set(model.inventoryRows(.files).map(\.id)), [internalFile, externalFile])
+        XCTAssertEqual(model.all(.apps).map(\.id), [app])
+        XCTAssertEqual(model.all(.files).first(where: { $0.id == externalFile })?.name, externalFile)
+        XCTAssertNotNil(model.assistantRefusal(for: externalFile))
+        XCTAssertEqual(Trash.refusal(internalFile, home: home.path, volume: card), .notAllowed)
         XCTAssertEqual(Trash.refusal(card.url.path, home: home.path, volume: card), .notAllowed)
-        XCTAssertNil(Trash.refusal(path, home: home.path, volume: card))
-        model.toggle(path)
-        XCTAssertTrue(model.trashSelected(expecting: [path], mover: fakeTrash))
-        XCTAssertEqual(model.lastMove?.moved.map(\.original), [path])
-        XCTAssertTrue(fm.fileExists(atPath: outside))
-        model.undoLastMove()
-        XCTAssertTrue(fm.fileExists(atPath: path))
+        XCTAssertNil(Trash.refusal(externalFile, home: home.path, volume: card))
+        let matched = await model.findFiles(.init(name: "clip", folder: nil), home: home)
+        XCTAssertTrue(matched)
+        XCTAssertEqual(Set(model.visible.map(\.id)), [internalFile, externalFile, smallInternal])
+        let scoped = await model.findFiles(.init(name: "", folder: card.url.path), home: home)
+        XCTAssertTrue(scoped)
+        XCTAssertEqual(model.visible.map(\.id), [externalFile])
 
-        let original = home.appendingPathComponent("retired-card")
-        try fm.moveItem(at: card.url, to: original)
-        try write("CARD/DCIM/short.mp4", size: 40)
-        XCTAssertEqual(Trash.refusal(path, home: home.path, volume: card), .volumeUnavailable)
+        for path in [internalFile, externalFile] { model.toggle(path) }
+        XCTAssertTrue(model.trashSelected(expecting: [internalFile, externalFile], home: home.path, mover: fakeTrash))
+        XCTAssertEqual(Set(model.lastMove?.moved.map(\.original) ?? []), [internalFile, externalFile])
+        XCTAssertTrue(fm.fileExists(atPath: smallInternal))
+        model.undoLastMove()
+        XCTAssertTrue(fm.fileExists(atPath: internalFile))
+        XCTAssertTrue(fm.fileExists(atPath: externalFile))
+
+        await scan(model)
+        model.toggle(externalFile)
+        model.showOverview()
+        model.updateVolumes([])
+        XCTAssertEqual(model.inventoryRows(.files).map(\.id), [internalFile])
+        XCTAssertEqual(model.all(.apps).map(\.id), [app])
+        XCTAssertTrue(model.selectedEntries.isEmpty)
+        let afterEject = await model.findFiles(.init(name: "clip", folder: nil), home: home)
+        XCTAssertTrue(afterEject)
+        XCTAssertEqual(Set(model.visible.map(\.id)), [internalFile, smallInternal])
+    }
+
+    func testUndoNeverRestoresToADifferentDriveAtTheSamePath() async throws {
+        let volumeURL = home.deletingLastPathComponent().appendingPathComponent("CARD")
+        try write("CARD/clip.mp4")
+        try fm.moveItem(at: home.appendingPathComponent("CARD"), to: volumeURL)
+        let card = try XCTUnwrap(StorageVolume(url: volumeURL))
+        let externalFile = volumeURL.appendingPathComponent("clip.mp4").path
+        let internalFile = try write("Documents/keep.mov")
+        let model = model(.files)
+        model.updateVolumes([card])
+        await scan(model)
+        for path in [internalFile, externalFile] { model.toggle(path) }
+        XCTAssertTrue(model.trashSelected(expecting: [internalFile, externalFile], home: home.path, mover: fakeTrash))
+        XCTAssertEqual(model.lastMove?.moved.count, 2)
+        try fm.moveItem(at: volumeURL, to: volumeURL.deletingLastPathComponent().appendingPathComponent("retired-card"))
+        try fm.createDirectory(at: volumeURL, withIntermediateDirectories: false)
+        model.updateVolumes([try XCTUnwrap(StorageVolume(url: volumeURL))])
+
+        model.undoLastMove()
+        XCTAssertEqual(model.lastMove?.failed, [.init(path: externalFile, reason: .volumeUnavailable)])
+        XCTAssertTrue(fm.fileExists(atPath: internalFile))
+        XCTAssertFalse(fm.fileExists(atPath: externalFile))
     }
 
     func testNativeTrashRoundTripOnExternalTestImageWhenEnabled() async throws {
@@ -119,9 +303,13 @@ import XCTest
         let file = card.url.appendingPathComponent(UUID().uuidString + ".mp4")
         let contents = Data([1, 2, 3, 4])
         try contents.write(to: file)
-        let model = Model(defaults: prefs, volume: card)
-        await model.scanAll()
+        defer { try? fm.removeItem(at: file) }
+        let local = try write("Documents/local-clip.mp4")
+        let model = model(.files)
+        model.updateVolumes([card])
+        await scan(model)
         XCTAssertTrue(model.inventoryRows(.files).contains { $0.id == file.path })
+        XCTAssertTrue(model.inventoryRows(.files).contains { $0.id == local })
         model.toggle(file.path)
         XCTAssertTrue(model.trashSelected(expecting: [file.path]))
         XCTAssertEqual(model.lastMove?.moved.map(\.original), [file.path], String(describing: model.lastMove?.failed))
@@ -150,8 +338,7 @@ import XCTest
         await scan(model)
         XCTAssertEqual(model.all(.folders).count, 1, "같은 조건이면 끝난 스캔을 다시 하지 않는다")
 
-        model.refresh += 1
-        await scan(model)
+        await scan(model, force: true)
         XCTAssertEqual(Set(model.all(.folders).map(\.name)), ["~/Documents/archive", "~/Documents/second"])
     }
 
@@ -263,8 +450,9 @@ import XCTest
         XCTAssertTrue(model.isScanned(.folders))
         XCTAssertTrue(model.isScanned(.files), "폴더와 큰 파일은 같은 스캔으로 채워진다")
         XCTAssertFalse(model.isScanned(.apps))
-        model.refresh += 1
-        XCTAssertFalse(model.isScanned(.folders), "다시 스캔을 요청하면 지난 결과는 끝난 것으로 치지 않는다")
+        model.thresholdDays += 30
+        XCTAssertFalse(model.isScanned(.folders), "기준 기간이 바뀌면 다시 조사하기 전까지는 준비되지 않은 상태다")
+        XCTAssertFalse(model.isScanning)
     }
 
     func testAppsSharingAnIdentifierDoNotPreselectTheFilesTheyShare() async throws {

@@ -73,7 +73,10 @@ import XCTest
 
         let waiting = try await call("list_candidates", ["category": "folders"])
 
-        XCTAssertEqual(waiting["status"] as? String, "scanning")
+        XCTAssertEqual(waiting["status"] as? String, "scan_required")
+        XCTAssertEqual(waiting["button"] as? String, "조사")
+        XCTAssertEqual(waiting["tab"] as? String, "폴더")
+        XCTAssertFalse(model.isScanning)
         XCTAssertNil(waiting["items"])
         XCTAssertEqual(model.category, .apps)
         XCTAssertEqual(asked, [.folders])
@@ -85,7 +88,56 @@ import XCTest
         XCTAssertEqual(asked, [.folders], "끝난 스캔은 다시 요청하지 않는다")
     }
 
-    func testStartupInventoryThenScopedResultsAndInstantReturnToAllItems() async throws {
+    func testChatIdentifiesFolderAccessSetupBeforeTheFirstFileScan() async throws {
+        model = Model(defaults: MemoryDefaults(), preparingLaunch: true)
+        tools = ChatTools(model: model, home: home.path)
+        let waiting = try await call("list_candidates", ["category": "files", "query": "scene"])
+        XCTAssertEqual(waiting["status"] as? String, "access_required")
+        XCTAssertEqual(waiting["button"] as? String, "폴더 함께 허용…")
+        XCTAssertNil(waiting["items"])
+        model.folderAccess.useCurrentPermissions()
+        let queued = try await call("list_candidates", ["category": "files"])
+        XCTAssertEqual(queued["status"] as? String, "scanning")
+    }
+
+    func testFileSearchSpansMacAndExternalDriveAndCanBeScoped() async throws {
+        try write("Documents/scene.mp4")
+        try write("CARD/scene.mp4", size: 30)
+        let cardURL = home.deletingLastPathComponent().appendingPathComponent("CARD")
+        try fm.moveItem(at: home.appendingPathComponent("CARD"), to: cardURL)
+        model.updateVolumes([try XCTUnwrap(StorageVolume(url: cardURL))])
+        await scan(.files)
+
+        let external = cardURL.appendingPathComponent("scene.mp4").path
+        let all = try await call("list_candidates", ["category": "files", "query": "scene"])
+        XCTAssertEqual(all["external_drives"] as? [String], [cardURL.path])
+        XCTAssertEqual(Set(items(all).compactMap { $0["name"] as? String }), ["~/Documents/scene.mp4", external])
+
+        let scoped = try await call("list_candidates", ["category": "files", "folder_path": cardURL.path])
+        let item = try XCTUnwrap(items(scoped).first)
+        XCTAssertEqual(items(scoped).count, 1)
+        XCTAssertEqual(item["name"] as? String, external)
+        XCTAssertEqual(paths(item).first?["you_can_tick"] as? Bool, false)
+    }
+
+    func testFinishedFileIndexIsAvailableToChatWhileAppScanIsStillRunning() async throws {
+        try write("Movies/scene.mp4")
+        let appScan = Model.ScanActivity()
+        model.activeScans[.apps] = appScan
+        await model.scanAll(home: home, roots: [], indexed: ["com.other.app"])
+
+        let pending = try await call("list_candidates", ["category": "apps"])
+        XCTAssertEqual(pending["status"] as? String, "scanning")
+        XCTAssertNil(pending["button"])
+        XCTAssertTrue(model.activeScans[.apps] === appScan)
+        let ready = try await call("list_candidates", ["category": "files", "query": "scene", "media_type": "video"])
+        XCTAssertEqual(ready["status"] as? String, "ready")
+        XCTAssertEqual(items(ready).map { $0["name"] as? String }, ["~/Movies/scene.mp4"])
+        XCTAssertEqual(asked, [.apps])
+        XCTAssertTrue(model.selectedEntries.isEmpty)
+    }
+
+    func testScopedResultsAndInstantReturnToCombinedInventory() async throws {
         model.minimumBytes = 20_000
         let file = try write("Downloads/invoice.txt", size: 60)
         try write("Documents/invoice.txt", size: 60)
@@ -100,14 +152,12 @@ import XCTest
         let idle = try await call("list_candidates", ["category": "folders"])
         XCTAssertNotNil(idle["error"])
         tools.hasUserRequest = true
-        let key = model.inventoryKey
         let reply = try await call("list_candidates", ["category": "files", "folder_path": "~/Downloads/", "query": "invoice"])
         XCTAssertEqual(items(reply).count, 1)
         XCTAssertEqual(model.visible.map(\.id), [file])
         model.addRowsToReview([file])
         let late = try write("Downloads/new.mov", size: 40_000)
         model.showOverview()
-        XCTAssertEqual(model.inventoryKey, key)
         XCTAssertEqual(Set(model.visible.map(\.id)), original)
         XCTAssertFalse(model.visible.contains { $0.id == late })
         XCTAssertEqual(model.selectedEntries.map(\.path), [file])
@@ -128,11 +178,11 @@ import XCTest
         XCTAssertEqual(model.visible.count, 2)
         XCTAssertTrue(model.reviewEntries.isEmpty)
         XCTAssertEqual(model.visibleCheckState, .none)
-        model.setRowChecks(Set(model.visible.map(\.id)), to: true)
+        model.toggleVisibleChecks()
         XCTAssertEqual(model.visibleCheckState, .all)
         let outside = try XCTUnwrap(model.visible.first { $0.category == .folders }?.id)
         _ = try await call("show", ["item_id": file])
-        model.setRowChecks(Set(model.visible.map(\.id)), to: false)
+        model.toggleVisibleChecks()
         XCTAssertEqual(model.visibleCheckState, .none)
         XCTAssertEqual(model.selectedEntries.map(\.path), [outside])
         XCTAssertEqual(model.visible.count, 1)
@@ -200,8 +250,7 @@ import XCTest
         XCTAssertEqual(Set(model.visible.map(\.id)), [movie, clip])
         XCTAssertFalse(model.visible.contains { $0.id == late }, "Search uses the completed inventory until refresh")
         XCTAssertTrue(model.reviewEntries.isEmpty)
-        model.refresh += 1
-        await scan(.folders)
+        await model.scan(home: home, destination: .folders, force: true)
         _ = try await call("list_candidates", ["category": "files", "query": "윤가놈", "media_type": "video"])
         XCTAssertEqual(Set(model.visible.map(\.id)), [movie, clip, late])
         let empty = try await call("list_candidates", ["category": "files", "query": "captions", "media_type": "video"])
@@ -315,6 +364,8 @@ import XCTest
             XCTAssertFalse(chat.isReplying, command)
             let answer = try XCTUnwrap(chat.messages.dropFirst(previous).last { $0.role == .assistant }?.text, command + " · " + chat.messages.dropFirst(previous).map(\.text).joined(separator: " | "))
             XCTAssertFalse(answer.isEmpty, command)
+            XCTAssertLessThanOrEqual(answer.split(whereSeparator: \.isNewline).count, 2, answer)
+            XCTAssertLessThanOrEqual(answer.count, 160, answer)
             print("[Dustoff QA] \(chatModel.title) · \(command) → \(answer)")
             return answer
         }

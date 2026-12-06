@@ -37,12 +37,12 @@ import Foundation
                     leftovers (Library files for which no installed app was found; a command-line tool may still use them). \
                     Filter any category by name using query. For individual files use category files. Query can match part of the requested filename or relative path. Use folder_id \
                     to an item id from folders (or "selected" for the currently focused folder). When the user names a specific home \
-                    directory, pass folder_path, e.g. "~/Downloads". For a topic or channel use query without guessing a directory. For videos use media_type "video"; return actual video files and exclude subtitles and JSON. Dustoff searches the local inventory. These searches include small files and show matching rows on the left. \
+                    directory, pass folder_path, e.g. "~/Downloads". For a topic or channel use query without guessing a directory. For videos use media_type "video"; return actual video files and exclude subtitles and JSON. Dustoff searches the local inventory built at launch and refreshed with 조사. These searches include small files and show matching rows on the left. \
                     Search results are loaded in batches of 200; use next_offset for the next page. Topic searches rank movies before other files and subtitle/metadata companions last, then sort by size; results come 25 at a time; pass offset for more. Each item has its size, last_used or \
                     last_changed (a date, or null when the app has no record) with days_ago, and its paths. Each path has its \
                     own size, a caution (null when there is none), whether it is ticked, and you_can_tick (with why_not when \
                     a path without a caution still has to be ticked by the person). If the list has not been scanned yet the \
-                    result is status "scanning": tell the person briefly and end your turn. The app will tell you when it is \
+                    result is "access_required" (first-time folder access setup), "scan_required" (ask them to click 조사 in the named tab), or "scanning" (an investigation is in progress). The app will tell you when it is \
                     done.
                     """,
                 inputSchema: [
@@ -111,13 +111,16 @@ import Foundation
         let scoped = folderID != nil || folderPath != nil || mediaType != nil
         guard !scoped || category == .files else { return failure("Use category files with a folder or media filter.") }
         let targeted = category == .files && (!query.isEmpty || scoped)
-        if model.volume != nil, category == .apps || category == .leftovers {
-            return json(["status": "unavailable", "reason": "The selected external drive has file and folder lists only."])
-        }
         if !model.isScanned(category) {
             guard !model.isConfirming else { return failure(Self.confirming) }
             onScanNeeded(category)
-            return json(["status": "scanning", "category": name])
+            if model.awaitsAccess(category) {
+                return json(["status": "access_required", "category": name, "button": "폴더 함께 허용…", "alternative": "기존 권한 사용"])
+            }
+            if model.isInvestigating(category) {
+                return json(["status": "scanning", "category": name, "tab": category.title])
+            }
+            return json(["status": "scan_required", "category": name, "tab": category.title, "button": "조사"])
         }
         if category == .leftovers && model.leftoversUnavailable {
             return json(["status": "unavailable", "reason": "The app could not get the list of installed apps, so it did not judge leftovers."])
@@ -142,7 +145,7 @@ import Foundation
                     folder = id
                 }
             } else if let folderPath {
-                let path = folderPath == "~" && model.volume != nil ? home : folderPath.hasPrefix("~/") ? home + "/" + folderPath.dropFirst(2) : folderPath
+                let path = folderPath.hasPrefix("~/") ? home + "/" + folderPath.dropFirst(2) : folderPath
                 folder = String(path.reversed().drop(while: { $0 == "/" }).reversed())
             } else { folder = nil }
             let found = await model.findFiles(.init(name: query, folder: folder, offset: batchStart, videosOnly: mediaType == "video"), home: URL(fileURLWithPath: home),
@@ -169,6 +172,9 @@ import Foundation
             "total": batchStart + all.count, "total_is_exact": !hasMoreBatches && batchStart == 0,
             "offset": offset, "remaining": remaining + (hasMoreBatches ? 1 : 0), "items": page.map(describe),
         ]
+        if !model.volumes.isEmpty, category == .folders || category == .files {
+            result["external_drives"] = model.volumes.map { shown($0.url.path) }
+        }
         if targeted, let folder = model.fileQuery?.folder { result["folder_path"] = shown(folder) }
         if remaining > 0 { result["next_offset"] = offset + page.count }
         else if hasMoreBatches { result["next_offset"] = batchStart + FolderScan.FileQuery.limit }

@@ -6,8 +6,12 @@ struct StorageVolume: Hashable, Identifiable {
     let name: String
     private let root: FileID
     private let uuid: String?
+    private let rootPath: String
+    private let descendantPrefix: String
 
     var id: URL { url }
+    func contains(_ path: String) -> Bool { path == rootPath || path.hasPrefix(descendantPrefix) }
+
     var isMounted: Bool {
         guard FileID(url.path) == root else { return false }
         return (try? URL(fileURLWithPath: url.path).resourceValues(forKeys: [.volumeUUIDStringKey]).volumeUUIDString) == uuid
@@ -18,6 +22,8 @@ struct StorageVolume: Hashable, Identifiable {
         guard let root = FileID(clean.path), root.kind == S_IFDIR else { return nil }
         self.url = clean
         self.root = root
+        rootPath = clean.path
+        descendantPrefix = rootPath + "/"
         let details = try? clean.resourceValues(forKeys: [.volumeNameKey, .volumeUUIDStringKey])
         name = details?.volumeName ?? clean.lastPathComponent
         uuid = details?.volumeUUIDString
@@ -70,12 +76,14 @@ enum Trash {
     struct Group {
         var targets: [Target]
         var app: String?
+        var volume: StorageVolume?
     }
 
     struct Moved: Equatable {
         let original: String
         /// 휴지통 안의 위치. 되돌릴 때 쓴다.
         let trashed: URL?
+        var volume: StorageVolume?
     }
 
     struct Failure: Equatable {
@@ -95,6 +103,7 @@ enum Trash {
     /// 스캔 결과를 믿지 않고, 이 경로를 옮겨도 되는지 처음부터 다시 판단한다.
     /// 스캔이 만들 수 없는 경로는 전부 거절한다.
     static func refusal(_ path: String, home: String, volume: StorageVolume? = nil) -> Refusal? {
+        guard !PhotoLibrary.excludesPath(path) else { return .notAllowed }
         if let volume, !volume.isMounted { return .volumeUnavailable }
         let root: String?
         if let volume { root = path.hasPrefix(volume.url.path + "/") ? volume.url.path : nil }
@@ -141,13 +150,16 @@ enum Trash {
         return nil
     }
 
-    static func move(_ groups: [Group], home: String, volume: StorageVolume? = nil, isRunning: (String) -> Bool = { _ in false },
+    static func move(_ groups: [Group], home: String, isRunning: (String) -> Bool = { _ in false },
                      mover: (URL) throws -> URL? = systemTrash) -> Outcome {
         // 경로마다 한 번만 검사한다. 통과한 것만 "함께 옮겨질 상위 폴더"가 될 수 있다.
         var refused: [String: Refusal] = [:]
         var valid = Set<String>()
-        for target in groups.flatMap(\.targets) where refused[target.path] == nil && !valid.contains(target.path) {
-            if let reason = verdict(target, home: home, volume: volume) { refused[target.path] = reason } else { valid.insert(target.path) }
+        for group in groups {
+            for target in group.targets where refused[target.path] == nil && !valid.contains(target.path) {
+                if let reason = verdict(target, home: home, volume: group.volume) { refused[target.path] = reason }
+                else { valid.insert(target.path) }
+            }
         }
 
         var outcome = Outcome()
@@ -160,12 +172,12 @@ enum Trash {
                 if reason == nil {
                     // 함께 고른 상위 폴더가 있으면 그 폴더와 같이 옮겨진다.
                     if valid.contains(where: { path.hasPrefix($0 + "/") }) { continue }
-                    if let volume, !volume.isMounted {
+                    if let volume = group.volume, !volume.isMounted {
                         outcome.failed.append(Failure(path: path, reason: .volumeUnavailable))
                         continue
                     }
                     do {
-                        outcome.moved.append(Moved(original: path, trashed: try mover(URL(fileURLWithPath: path))))
+                        outcome.moved.append(Moved(original: path, trashed: try mover(URL(fileURLWithPath: path)), volume: group.volume))
                     } catch {
                         // 관리자 소유 앱은 다른 폴더로 옮길 권한이 없다. Finder는 인증을 거쳐 옮길 수 있으므로 따로 알린다.
                         let code = (error as NSError).code
@@ -184,10 +196,10 @@ enum Trash {
     }
 
     /// 방금 옮긴 것을 원래 자리로 되돌린다. 그 자리에 이미 무언가 있으면 덮어쓰지 않고 실패로 알린다.
-    static func restore(_ moved: [Moved], volume: StorageVolume? = nil) -> [Failure] {
+    static func restore(_ moved: [Moved]) -> [Failure] {
         moved.reversed().compactMap { item in
-            if let volume, !volume.isMounted { return Failure(path: item.original, reason: .volumeUnavailable) }
-            if let volume {
+            if let volume = item.volume {
+                guard volume.isMounted else { return Failure(path: item.original, reason: .volumeUnavailable) }
                 let parent = (item.original as NSString).deletingLastPathComponent
                 if parent != volume.url.path, let reason = refusal(parent, home: volume.url.path, volume: volume) {
                     return Failure(path: item.original, reason: reason)

@@ -31,6 +31,10 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
   <key>CFBundleDevelopmentRegion</key><string>ko</string>
   <key>LSMinimumSystemVersion</key><string>15.0</string>
   <key>NSHighResolutionCapable</key><true/>
+  <key>NSDesktopFolderUsageDescription</key><string>데스크탑에서 정리할 파일의 이름·크기·날짜를 조사합니다.</string>
+  <key>NSDocumentsFolderUsageDescription</key><string>문서 폴더에서 정리할 파일의 이름·크기·날짜를 조사합니다.</string>
+  <key>NSDownloadsFolderUsageDescription</key><string>다운로드 폴더에서 정리할 파일의 이름·크기·날짜를 조사합니다.</string>
+  <key>NSRemovableVolumesUsageDescription</key><string>연결된 외장 드라이브와 SD 카드의 파일을 조사합니다.</string>
   <key>NSAccentColorName</key><string>AccentColor</string>
 </dict>
 </plist>
@@ -54,5 +58,18 @@ else
   echo "Xcode를 찾지 못해 앱 강조색 없이 빌드합니다(시스템 강조색 사용)."
 fi
 
-codesign --force --sign - "$app"
+# macOS는 서명으로 앱을 알아본다. 임시 서명(-)은 빌드할 때마다 달라져서
+# 문서·다운로드·외장 드라이브 접근을 빌드마다 다시 묻는다.
+# 이 Mac에 Apple Development 인증서가 있으면 그것으로 서명해, 한 번 허용한 권한이 유지되게 한다.
+identity="${DUSTOFF_SIGN_IDENTITY:-}"
+if [ -z "$identity" ]; then
+  identity=$(security find-identity -v -p codesigning 2>/dev/null | awk -F'"' '/"Apple Development: /{print $2; exit}')
+fi
+if [ -n "$identity" ]; then
+  codesign --force --sign "$identity" "$app"
+  echo "개발자 인증서로 서명했습니다. 한 번 허용한 폴더 권한이 다음 빌드에도 유지됩니다."
+else
+  codesign --force --sign - "$app"
+  echo "개발자 인증서가 없어 임시 서명했습니다. 빌드할 때마다 macOS가 폴더 접근을 다시 물을 수 있습니다."
+fi
 echo "$app"

@@ -109,7 +109,7 @@ import XCTest
         XCTAssertEqual(model.selectedBytes, 0, "실패한 경로를 다시 누르는 실수를 막으려고 선택을 비운다")
     }
 
-    func testUndoPutsFilesBackAndAsksForARescan() throws {
+    func testUndoPutsFilesBackWithoutStartingAnInvestigation() throws {
         let app = try appItem()
         let cache = app.paths[1].path
         let model = Model(defaults: prefs)
@@ -117,13 +117,12 @@ import XCTest
         model.items[0].paths[1].included = true
         model.trashSelected(home: home.path, mover: fakeTrash)
         XCTAssertFalse(fm.fileExists(atPath: cache))
-        let scans = model.scanKey
 
         model.undoLastMove()
 
         XCTAssertTrue(fm.fileExists(atPath: cache + "/content"))
         XCTAssertNil(model.lastMove)
-        XCTAssertNotEqual(model.scanKey, scans)
+        XCTAssertFalse(model.isScanning)
     }
 
     func testAFolderWithoutAMatchingScanRecordIsNeverMoved() throws {
@@ -376,6 +375,23 @@ import XCTest
         XCTAssertEqual(folder.selection, .all)
         folder.toggleSelection()
         XCTAssertEqual(folder.selection, .none)
+    }
+
+    func testReviewOrderRefreshesWhenTheNumberOfPathsStaysTheSame() throws {
+        let first = try folderItem("Documents/clip-2")
+        let second = try folderItem("Documents/clip-10")
+        let replacement = try folderItem("Documents/clip-1")
+        let model = Model(defaults: prefs)
+        model.items = [second, first, replacement]
+        model.addRowsToReview([second.id, first.id])
+        XCTAssertEqual(model.reviewEntries.map(\.path), [first.id, second.id])
+
+        model.dismissReviewPath(first.id)
+        model.addRowsToReview([replacement.id])
+        XCTAssertEqual(model.reviewEntries.map(\.path), [replacement.id, second.id])
+        model.setReviewChecks([second.id], to: false)
+        XCTAssertEqual(model.reviewEntries.map(\.included), [true, false])
+        XCTAssertEqual(model.selectedEntries.map(\.path), [replacement.id])
     }
 
     func testUnkeepBringsTheItemBackForReview() throws {

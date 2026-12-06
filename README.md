@@ -18,7 +18,7 @@ Finder can tell you how big a folder is. It takes longer to work out which apps 
 
 | What you do | What happens |
 |---|---|
-| Open Dustoff, or choose a connected SD card from the storage menu | Dustoff scans the selected storage and shows the files and folders it found. The Mac also shows app candidates and related files. |
+| Open Dustoff | Apps and leftovers start immediately. On the first launch, choose how to authorize folders to start the file, folder and disk usage scans. All five lists start automatically on later launches. |
 | Browse the list, or ask for something specific in chat | The left list shows the matching items. **전체 목록 보기** returns to the full scan without starting over. |
 | Check the items, then review and confirm | The confirmation shows the exact paths and their sizes. Dustoff moves only the confirmed items to the macOS Trash. |
 
@@ -39,11 +39,14 @@ cd dustoff
 open build/Dustoff.app
 ```
 
-- **SD card or external drive.** Mount it in Finder, then select it in Dustoff's **저장 장치** menu. The listing starts when you select the device. macOS permissions and the device's write access determine whether its files can be moved to the Trash.
+- **Folder access.** Choose **폴더 함께 허용…** and Command-click Documents, Downloads and Desktop together in the macOS picker. Dustoff remembers access to the chosen locations on this Mac. **기존 권한 사용** lets macOS prompt for individual locations as needed. Additional folders and drives can be authorized under **저장 장치 → 폴더 함께 허용…**.
+- **SD card or external drive.** The launch scan includes folders and files on connected drives alongside the Mac. For drives connected later, press **조사** on the folder or file tab. macOS permissions and the device's write access determine whether its files can be moved to the Trash.
 - **Optional chat.** Open **AI와 정리**, choose Claude or Codex and follow the installation and sign-in prompts. Try “Show only the videos from this project” or “Check only the cache for this app.”
-- **Refresh.** Use the refresh button after adding or changing files. An external drive has its own scan and review list.
+- **Refresh.** Press **조사** again in the relevant tab after adding or changing files or connecting a drive. Ejecting a drive removes its results and selections from the list.
 
 ## Development
+
+macOS remembers folder access by the app's signature. `./build.sh` signs with an Apple Development certificate from your keychain when one exists (any free Apple ID set up in Xcode provides one), so access you allow once survives rebuilds. To use a different certificate, set `DUSTOFF_SIGN_IDENTITY`. Without a certificate the app is signed ad hoc, and macOS asks again after every build.
 
 ```sh
 swift test
