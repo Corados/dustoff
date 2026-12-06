@@ -144,7 +144,7 @@ final class MemoryDefaults: UserDefaults {
         case .folders:
             model.category = .folders
             model.toggle("\(home)/Projects/old-shop/node_modules")
-            model.focusedID = "\(home)/Documents/2023-촬영원본"
+            model.focusedID = "\(home)/\(MockData.shoot)"
         case .files:
             model.category = .files
             let pick = "\(home)/Downloads/Xcode_15.dmg"
@@ -198,7 +198,7 @@ final class MemoryDefaults: UserDefaults {
             let chat = Chat(model: model)
             await chat.start()
             await settle(chat)
-            chat.send("node_modules는 지워도 돼. 그것만 체크해 줘.")
+            chat.send(L("node_modules는 지워도 돼. 그것만 체크해 줘.", "node_modules can go. Check just that one."))
             await settle(chat)
             return chat
         }
@@ -207,20 +207,26 @@ final class MemoryDefaults: UserDefaults {
         await chat.start(chatModel: .luna)
         emit(.codexHostReady)
         emit(.toolUse("list_candidates"))
-        emit(.text("""
+        emit(.text(L("""
             촬영 원본은 보관하고, 다시 설치할 수 있는 폴더 두 개부터 검토하시길 권합니다.
 
-            ~/Documents/2023-촬영원본 (22.41GB)은 610일 동안 바뀌지 않았습니다. 이름으로 보아 촬영 원본일 수 있고, 다른 사본이 있는지는 확인할 수 없습니다.
+            ~/\(MockData.shoot) (22.41GB)은 610일 동안 바뀌지 않았습니다. 이름으로 보아 촬영 원본일 수 있고, 다른 사본이 있는지는 확인할 수 없습니다.
 
             ~/Projects/old-shop/node_modules (3.79GB)와 ~/Projects/ml-test/.venv (2.36GB)는 프로젝트에서 다시 설치할 수 있는 폴더입니다. 이 두 경로만 체크할까요?
-            """))
+            """, """
+            I'd keep the raw footage and start with two folders that can be reinstalled.
+
+            ~/\(MockData.shoot) (22.41 GB) hasn't changed in 610 days. The name suggests original footage, and I can't tell whether another copy exists.
+
+            ~/Projects/old-shop/node_modules (3.79 GB) and ~/Projects/ml-test/.venv (2.36 GB) can be reinstalled from their projects. Shall I check just these two?
+            """)))
         emit(.finished(error: nil))
-        chat.send("응, 그 둘은 체크해 줘")
+        chat.send(L("응, 그 둘은 체크해 줘", "Yes, check those two."))
         emit(.toolUse("select"))
         if scene == .chatWaiting { return chat }
         _ = model.assistantSelect("\(home)/Projects/old-shop/node_modules", true)
         _ = model.assistantSelect("\(home)/Projects/ml-test/.venv", true)
-        emit(.text("두 폴더를 체크했습니다. 합쳐서 6.15GB입니다. 아래에서 \"휴지통으로 이동…\"을 누르고 경로를 확인하기 전까지는 아무것도 옮겨지지 않습니다."))
+        emit(.text(L("두 폴더를 체크했습니다. 합쳐서 6.15GB입니다. 아래에서 \"휴지통으로 이동…\"을 누르고 경로를 확인하기 전까지는 아무것도 옮겨지지 않습니다.", "Checked both folders, 6.15 GB together. Nothing moves until you press \"Move to Trash…\" below and confirm the paths.")))
         emit(.finished(error: nil))
         return chat
     }

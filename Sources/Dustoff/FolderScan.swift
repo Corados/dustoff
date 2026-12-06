@@ -87,7 +87,7 @@ enum FolderScan {
             let path = parent + "/" + name
             let installer = ["dmg", "pkg"].contains((name as NSString).pathExtension.lowercased())
             let entry = PathEntry(path: path, bytes: bytes, fileID: fileID,
-                                  caution: installer ? "다시 받을 수 있는지 확인하세요" : "원본일 수 있음")
+                                  caution: installer ? L("다시 받을 수 있는지 확인하세요", "Check you can download it again") : L("원본일 수 있음", "May be an original"))
             return Item(category: .files, name: display(path, home: home), lastDate: modified,
                         paths: [entry], regenerable: installer, requestedFile: requested)
         }
@@ -155,7 +155,7 @@ enum FolderScan {
 
         func record(_ path: String, _ tree: Subtree, regenerable: Bool) {
             let entry = PathEntry(path: path, bytes: tree.bytes, fileID: FileID(path),
-                                  caution: regenerable ? nil : "원본일 수 있음")
+                                  caution: regenerable ? nil : L("원본일 수 있음", "May be an original"))
             let displayPath = display(path, home: displayHome)
             found.append(Item(category: .folders, name: displayPath, lastDate: tree.newest,
                               paths: [entry], regenerable: regenerable))

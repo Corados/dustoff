@@ -42,7 +42,7 @@ import Foundation
                     last_changed (a date, or null when the app has no record) with days_ago, and its paths. Each path has its \
                     own size, a caution (null when there is none), whether it is ticked, and you_can_tick (with why_not when \
                     a path without a caution still has to be ticked by the person). If the list has not been scanned yet the \
-                    result is "access_required" (first-time folder access setup), "scan_required" (ask them to click 조사 in the named tab), or "scanning" (an investigation is in progress). The app will tell you when it is \
+                    result is "access_required" (first-time folder access setup), "scan_required" (ask them to press the named button in the named tab), or "scanning" (an investigation is in progress). The app will tell you when it is \
                     done.
                     """,
                 inputSchema: [
@@ -115,12 +115,12 @@ import Foundation
             guard !model.isConfirming else { return failure(Self.confirming) }
             onScanNeeded(category)
             if model.awaitsAccess(category) {
-                return json(["status": "access_required", "category": name, "button": "폴더 함께 허용…", "alternative": "기존 권한 사용"])
+                return json(["status": "access_required", "category": name, "button": L("폴더 함께 허용…", "Allow Folders Together…"), "alternative": L("기존 권한 사용", "Use Current Permissions")])
             }
             if model.isInvestigating(category) {
                 return json(["status": "scanning", "category": name, "tab": category.title])
             }
-            return json(["status": "scan_required", "category": name, "tab": category.title, "button": "조사"])
+            return json(["status": "scan_required", "category": name, "tab": category.title, "button": L("조사", "Scan")])
         }
         if category == .leftovers && model.leftoversUnavailable {
             return json(["status": "unavailable", "reason": "The app could not get the list of installed apps, so it did not judge leftovers."])

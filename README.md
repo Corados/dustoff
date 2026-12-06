@@ -10,17 +10,23 @@
 
 <p align="center"><strong>English</strong> | <a href="README.ko.md">한국어</a></p>
 
-<p align="center"><img src="docs/images/review.png" alt="Dustoff's Mac review list and optional assistant, shown with sample data" width="860"></p>
+<p align="center"><img src="docs/images/review-en.png" alt="Dustoff's review list and the Cleaning Maid chat, shown with sample data" width="860"></p>
 
 ## Why Dustoff?
+
+<p align="center"><img src="docs/comics/why-en.png" alt="Four-panel comic: the disk fills up, a cleaner app only says 1,204 items, the space turns out to be unused apps and old folders, and Dustoff shows the exact paths and moves only what you confirm" width="760"></p>
 
 Finder can tell you how big a folder is. It takes longer to work out which apps are still in use, which files belong to a project, and what will actually move when you clean up. Dustoff puts the scan, the items you want to review, and the final list of paths on one screen.
 
 | What you do | What happens |
 |---|---|
 | Open Dustoff | Apps and leftovers start immediately. On the first launch, choose how to authorize folders to start the file, folder and disk usage scans. All five lists start automatically on later launches. |
-| Browse the list, or ask for something specific in chat | The left list shows the matching items. **전체 목록 보기** returns to the full scan without starting over. |
+| Browse the list, or ask for something specific in chat | The left list shows the matching items. **Show Full List** returns to the full scan without starting over. |
 | Check the items, then review and confirm | The confirmation shows the exact paths and their sizes. Dustoff moves only the confirmed items to the macOS Trash. |
+
+## How to use it
+
+<p align="center"><img src="docs/comics/how-en.png" alt="Four-panel comic: Dustoff scans on launch, you check items by last-used date and size, the Cleaning Maid checks only what you agree to, and you confirm every path before moving them to the Trash" width="760"></p>
 
 ## Design choices
 
@@ -39,10 +45,11 @@ cd dustoff
 open build/Dustoff.app
 ```
 
-- **Folder access.** Choose **폴더 함께 허용…** and Command-click Documents, Downloads and Desktop together in the macOS picker. Dustoff remembers access to the chosen locations on this Mac. **기존 권한 사용** lets macOS prompt for individual locations as needed. Additional folders and drives can be authorized under **저장 장치 → 폴더 함께 허용…**.
-- **SD card or external drive.** The launch scan includes folders and files on connected drives alongside the Mac. For drives connected later, press **조사** on the folder or file tab. macOS permissions and the device's write access determine whether its files can be moved to the Trash.
-- **Optional chat.** Open **AI와 정리**, choose Claude or Codex and follow the installation and sign-in prompts. Try “Show only the videos from this project” or “Check only the cache for this app.”
-- **Refresh.** Press **조사** again in the relevant tab after adding or changing files or connecting a drive. Ejecting a drive removes its results and selections from the list.
+- **Language.** Dustoff shows Korean when Korean is in your preferred languages and English otherwise. To pick one for Dustoff only, use System Settings › General › Language & Region › Applications.
+- **Folder access.** Choose **Allow Folders Together…** and Command-click Documents, Downloads and Desktop together in the macOS picker. Dustoff remembers access to the chosen locations on this Mac. **Use Current Permissions** lets macOS prompt for individual locations as needed. Additional folders and drives can be authorized under **Storage → Allow Folders Together…**.
+- **SD card or external drive.** The launch scan includes folders and files on connected drives alongside the Mac. For drives connected later, press **Scan** on the Folders or Files tab. macOS permissions and the device's write access determine whether its files can be moved to the Trash.
+- **Optional chat.** Open **Clean Up with AI**, choose Claude or Codex and follow the installation and sign-in prompts. Try “Show only the videos from this project” or “Check only the cache for this app.”
+- **Refresh.** Press **Scan** again in the relevant tab after adding or changing files or connecting a drive. Ejecting a drive removes its results and selections from the list.
 
 ## Development
 

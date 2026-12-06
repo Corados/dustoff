@@ -59,10 +59,10 @@ enum AppInventory {
                          bundle?.object(forInfoDictionaryKey: "CFBundleName") as? String,
                          bundle?.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String]
             .compactMap { $0.flatMap(safeComponent)?.lowercased() })
-        let nameOnly = "이름만 일치"
-        let shared = "다른 앱과 공유될 수 있음"
+        let nameOnly = L("이름만 일치", "Name match only")
+        let shared = L("다른 앱과 공유될 수 있음", "May be shared with other apps")
         // 번들 ID가 정확히 맞아도 문서나 데이터베이스가 들어 있을 수 있는 곳이다.
-        let data = "앱 데이터일 수 있음"
+        let data = L("앱 데이터일 수 있음", "May hold app data")
         func append(_ url: URL, caution: String?) {
             guard !Task.isCancelled, let type = kind(url, issue: issue),
                   type == S_IFREG || type == S_IFDIR,

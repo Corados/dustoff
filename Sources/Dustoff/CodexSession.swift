@@ -73,7 +73,7 @@ import NaturalLanguage
             guard let json = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any] else { continue }
             if json["type"] as? String == "turn.completed" { completed = true }
             if json["type"] as? String == "turn.failed" {
-                throw Chat.Failure(message: visible(String(((json["error"] as? [String: Any])?["message"] as? String ?? "Codex 응답 실패").prefix(350))))
+                throw Chat.Failure(message: visible(String(((json["error"] as? [String: Any])?["message"] as? String ?? L("Codex 응답 실패", "Codex request failed")).prefix(350))))
             }
             if let item = json["item"] as? [String: Any] {
                 switch item["type"] as? String {
@@ -82,7 +82,7 @@ import NaturalLanguage
                 case "reasoning": break
                 default:
                     let kind = visible(String((item["type"] as? String ?? "unknown").prefix(80)))
-                    throw Chat.Failure(message: "Codex가 정리 대화에 없는 동작을 요청했습니다. (\(kind))")
+                    throw Chat.Failure(message: L("Codex가 정리 대화에 없는 동작을 요청했습니다. (\(kind))", "Codex asked for an action the cleanup chat doesn't allow. (\(kind))"))
                 }
             }
         }
@@ -94,13 +94,13 @@ import NaturalLanguage
         guard result.code == 0, completed, let answer,
               let decision = try? JSONDecoder().decode(Decision.self, from: Data(answer.utf8)) else {
             throw Chat.Failure(message: errorMessage.map { visible(String($0.prefix(350))) } ??
-                "Codex 응답을 받지 못했습니다. 터미널에서 codex login status를 확인하고 Codex를 최신 버전으로 업데이트하세요.")
+                L("Codex 응답을 받지 못했습니다. 터미널에서 codex login status를 확인하고 Codex를 최신 버전으로 업데이트하세요.", "No reply from Codex. Run codex login status in Terminal and update Codex to the latest version."))
         }
         return decision
     }
 
     func send(_ text: String) {
-        if !text.hasPrefix("[앱 알림]"), text.split(whereSeparator: \.isWhitespace).count >= 3,
+        if !text.hasPrefix(Chat.mark), text.split(whereSeparator: \.isWhitespace).count >= 3,
            let language = NLLanguageRecognizer.dominantLanguage(for: text), language == .english || language == .korean {
             inputLanguage = language
         }
@@ -130,14 +130,14 @@ import NaturalLanguage
                     }
                     guard languageCorrection == nil, let tool = tools.first(where: { $0.name == next.action }),
                           let args = try? JSONSerialization.jsonObject(with: Data(next.arguments.utf8)) as? [String: Any] else {
-                        throw Chat.Failure(message: "Codex가 보낸 정리 요청의 형식을 확인할 수 없습니다.")
+                        throw Chat.Failure(message: L("Codex가 보낸 정리 요청의 형식을 확인할 수 없습니다.", "Couldn't read the format of Codex's cleanup request."))
                     }
                     emit(.toolUse(tool.name))
                     let output = await tool.run(args)
                     try Task.checkCancellation()
                     history.append(["role": "tool", "name": tool.name, "arguments": args, "result": output.text, "error": output.isError])
                 }
-                throw Chat.Failure(message: "한 답변의 검토 한도에 도달했습니다. 원하는 항목을 좁혀서 물어보세요.")
+                throw Chat.Failure(message: L("한 답변의 검토 한도에 도달했습니다. 원하는 항목을 좁혀서 물어보세요.", "This reply reached its review limit. Ask about a narrower set of items."))
             } catch {
                 if !Task.isCancelled { emit(.finished(error: (error as? Chat.Failure)?.message ?? error.localizedDescription)) }
             }

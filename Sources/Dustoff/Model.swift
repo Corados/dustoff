@@ -9,13 +9,13 @@ enum Category: String, Hashable {
     /// 사이드바에 쓰는 이름.
     var title: String {
         switch self {
-        case .overview: "전체 항목"
-        case .apps: "앱"
-        case .folders: "폴더"
-        case .files: "파일"
-        case .leftovers: "앱 없는 파일"
-        case .usage: "용량 변화"
-        case .kept: "계속 보관"
+        case .overview: L("전체 항목", "All Items")
+        case .apps: L("앱", "Apps")
+        case .folders: L("폴더", "Folders")
+        case .files: L("파일", "Files")
+        case .leftovers: L("앱 없는 파일", "Leftovers")
+        case .usage: L("용량 변화", "Usage Changes")
+        case .kept: L("계속 보관", "Kept")
         }
     }
 }
@@ -583,7 +583,7 @@ struct Item: Identifiable {
         let owners = items.filter { $0.paths.contains { $0.path == path } }
         guard !owners.isEmpty else { return .unknown }
         guard owners.allSatisfy(canSelect) else { return .blocked }
-        if volume(for: path) != nil { return .caution("외장 저장 장치의 원본일 수 있음") }
+        if volume(for: path) != nil { return .caution(L("외장 저장 장치의 원본일 수 있음", "May be an original on an external drive")) }
         if let caution = owners.flatMap(\.paths).first(where: { $0.path == path && $0.caution != nil })?.caution {
             return .caution(caution)
         }
@@ -741,7 +741,7 @@ struct Item: Identifiable {
                             let inventory = FolderScan.inventory(home: root, days: days,
                                                                  minimumBytes: volume == nil ? minimumBytes : 0, external: volume != nil,
                                                                  issue: { issues.insert($0) }) { step in
-                                Task { @MainActor in activity.report(step, device: root.path, name: volume?.name ?? "이 Mac") }
+                                Task { @MainActor in activity.report(step, device: root.path, name: volume?.name ?? L("이 Mac", "This Mac")) }
                             }
                             return (volume, inventory.items, inventory.index, issues)
                         }
@@ -800,7 +800,7 @@ struct Item: Identifiable {
                         // 함께 쓰는 파일에는 목록에서 선택할 수 있게 되기 전에 주의 표시를 단다.
                         if let id = app.bundleID, copies[id] != nil {
                             for index in app.paths.indices.dropFirst() where app.paths[index].caution == nil {
-                                app.paths[index].caution = "같은 앱의 다른 설치본이 쓸 수 있음"
+                                app.paths[index].caution = L("같은 앱의 다른 설치본이 쓸 수 있음", "Another copy of this app may use it")
                             }
                         }
                         return app
@@ -1057,15 +1057,15 @@ enum AppUsage {
         item.usageSource = "Spotlight"
         if let activation, activation <= now, activation >= (item.lastDate ?? .distantPast) {
             item.lastDate = activation
-            item.usageSource = "Dustoff가 확인한 활성화"
+            item.usageSource = L("Dustoff가 확인한 활성화", "Activation seen by Dustoff")
         }
         if let report, report <= now, report >= (item.lastDate ?? .distantPast) {
             item.lastDate = report
-            item.usageSource = "사용자 확인"
+            item.usageSource = L("사용자 확인", "Confirmed by you")
         }
         if running {
             item.lastDate = now
-            item.usageSource = "스캔 시 실행 중"
+            item.usageSource = L("스캔 시 실행 중", "Running during scan")
             item.protectedApp = true
         }
     }

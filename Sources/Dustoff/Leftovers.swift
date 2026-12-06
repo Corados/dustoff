@@ -4,7 +4,7 @@ import Foundation
 /// 연결된 앱을 찾지 못한 Library 파일. 지운 앱이 남긴 것일 수도 있고,
 /// 명령줄 도구나 찾지 못한 곳에 설치된 앱이 지금 쓰는 것일 수도 있다. 그래서 전부 직접 골라야만 담긴다.
 enum Leftovers {
-    static let caution = "사용 중일 수 있음"
+    static let caution = L("사용 중일 수 있음", "May still be in use")
 
     /// `installed`는 이 맥에서 찾은 모든 앱의 번들 ID다. 오탐을 줄이려고 보수적으로 고른다.
     /// - 이름이 번들 ID 모양인 것만 본다. "Google"처럼 이름만 있는 폴더는 판단하지 않는다.

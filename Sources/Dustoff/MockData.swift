@@ -3,12 +3,15 @@ import Foundation
 /// --snapshot 디자인 캡처 전용 예시.
 enum MockData {
     private static let home = NSHomeDirectory()
+    private static let sample = L("예시 · ", "Sample · ")
+    /// 예시 촬영 원본 폴더. 화면과 대화 예시가 같은 이름을 쓴다.
+    static let shoot = L("Documents/2023-촬영원본", "Documents/2023-shoot-raw")
     private static func gb(_ value: Double) -> Int64 { Int64(value * 1_000_000_000) }
     private static func daysAgo(_ days: Int) -> Date { Date.now.addingTimeInterval(-Double(days) * 86_400) }
 
-    private static let nameOnly = "이름만 일치"
-    private static let shared = "다른 앱과 공유될 수 있음"
-    private static let data = "앱 데이터일 수 있음"
+    private static let nameOnly = L("이름만 일치", "Name match only")
+    private static let shared = L("다른 앱과 공유될 수 있음", "May be shared with other apps")
+    private static let data = L("앱 데이터일 수 있음", "May hold app data")
 
     private static func app(
         _ name: String, _ days: Int?, _ bundle: Double, _ related: [(String, Double, String?)]
@@ -18,14 +21,14 @@ enum MockData {
             let holdsData = sub.hasPrefix("Application Support/") || sub.hasPrefix("Containers/")
             paths.append(PathEntry(path: "\(home)/Library/\(sub)", bytes: gb(size), caution: caution ?? (holdsData ? data : nil)))
         }
-        return Item(category: .apps, name: "예시 · " + name, lastDate: days.map(daysAgo),
+        return Item(category: .apps, name: sample + name, lastDate: days.map(daysAgo),
                     spotlightDate: days.map(daysAgo), paths: paths)
     }
 
     private static func folder(_ sub: String, _ days: Int, _ size: Double, regenerable: Bool) -> Item {
         Item(
-            category: .folders, name: "예시 · ~/\(sub)", lastDate: daysAgo(days),
-            paths: [PathEntry(path: "\(home)/\(sub)", bytes: gb(size), caution: regenerable ? nil : "원본일 수 있음")],
+            category: .folders, name: sample + "~/\(sub)", lastDate: daysAgo(days),
+            paths: [PathEntry(path: "\(home)/\(sub)", bytes: gb(size), caution: regenerable ? nil : L("원본일 수 있음", "May be an original"))],
             regenerable: regenerable)
     }
 
@@ -56,18 +59,18 @@ enum MockData {
         app("Slack 2", 0, 0.48, [("Application Support/Slack", 1.94, nil)]),
         app("Obsidian", 3, 0.43, [("Application Support/obsidian", 0.31, nil)]),
 
-        folder("Documents/2023-촬영원본", 610, 22.41, regenerable: false),
-        folder("Movies/화면 기록", 380, 9.63, regenerable: false),
+        folder(shoot, 610, 22.41, regenerable: false),
+        folder(L("Movies/화면 기록", "Movies/Screen Recordings"), 380, 9.63, regenerable: false),
         folder("Downloads/dataset-backup", 270, 5.24, regenerable: false),
         folder("Projects/old-shop/node_modules", 430, 3.79, regenerable: true),
         folder("Projects/ml-test/.venv", 150, 2.36, regenerable: true),
         folder("Projects/dashboard", 12, 1.63, regenerable: false),
 
-        file("Movies/촬영본_최종.mov", 3, 18.42),
-        file("Documents/2023-촬영원본/A001_C014.mov", 610, 9.81),
+        file(L("Movies/촬영본_최종.mov", "Movies/final-cut.mov"), 3, 18.42),
+        file(shoot + "/A001_C014.mov", 610, 9.81),
         file("Downloads/Xcode_15.dmg", 330, 7.12, installer: true),
         file("Downloads/dataset-v2.tar.gz", 41, 4.37),
-        file("Desktop/백업/사진 보관함.zip", 205, 2.94),
+        file(L("Desktop/백업/사진 보관함.zip", "Desktop/Backup/Photos.zip"), 205, 2.94),
         file("Downloads/Sample 3D-4.2.dmg", 120, 0.38, installer: true),
 
         leftover("com.example.oldgame", 420, [("Application Support", 6.82), ("Caches", 1.14), ("Preferences", 0.001)]),
@@ -75,9 +78,9 @@ enum MockData {
     ]
 
     private static func file(_ sub: String, _ days: Int, _ size: Double, installer: Bool = false) -> Item {
-        Item(category: .files, name: "예시 · ~/\(sub)", lastDate: daysAgo(days),
+        Item(category: .files, name: sample + "~/\(sub)", lastDate: daysAgo(days),
              paths: [PathEntry(path: "\(home)/\(sub)", bytes: gb(size),
-                               caution: installer ? "다시 받을 수 있는지 확인하세요" : "원본일 수 있음")],
+                               caution: installer ? L("다시 받을 수 있는지 확인하세요", "Check you can download it again") : L("원본일 수 있음", "May be an original"))],
              regenerable: installer)
     }
 
@@ -102,7 +105,7 @@ enum MockData {
     static let usage: [UsageRow] = [
         ("", 412.6), ("/Library", 148.3), ("/Library/Application Support", 61.2), ("/Library/Containers", 44.9),
         ("/Library/Developer", 23.4), ("/Desktop", 96.7), ("/Desktop/github", 71.5), ("/Movies", 58.1),
-        ("/Downloads", 41.2), ("/Documents", 36.8), ("/Documents/2023-촬영원본", 22.4), ("/.ollama", 19.6), ("/Pictures", 9.3),
+        ("/Downloads", 41.2), ("/Documents", 36.8), ("/" + shoot, 22.4), ("/.ollama", 19.6), ("/Pictures", 9.3),
     ].map { UsageRow(path: home + $0.0, bytes: gb($0.1), complete: $0.0 != "/Pictures") }
 
     static var earlierUsage: [UsageRow] {

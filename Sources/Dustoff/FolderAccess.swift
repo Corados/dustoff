@@ -27,9 +27,9 @@ import Observation
     func choose() {
         guard !choosing else { return }
         let panel = NSOpenPanel()
-        panel.title = "조사할 폴더 접근 허용"
-        panel.message = "문서·다운로드·데스크탑은 ⌘ 키로 함께 선택할 수 있습니다. 외장 드라이브는 해당 장치를 선택하세요. 다른 위치는 macOS가 별도로 확인할 수 있습니다."
-        panel.prompt = "접근 허용"
+        panel.title = L("조사할 폴더 접근 허용", "Allow Access to Folders")
+        panel.message = L("문서·다운로드·데스크탑은 ⌘ 키로 함께 선택할 수 있습니다. 외장 드라이브는 해당 장치를 선택하세요. 다른 위치는 macOS가 별도로 확인할 수 있습니다.", "Command-click Documents, Downloads and Desktop to choose them together. For an external drive, choose the drive. macOS may ask separately about other locations.")
+        panel.prompt = L("접근 허용", "Allow Access")
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
         panel.canCreateDirectories = false
@@ -58,7 +58,7 @@ import Observation
         defaults.set(bookmarks, forKey: bookmarksKey)
         restore()
         let restored = saved.count { active[$0] != nil }
-        if restored < urls.count { notice = "일부 위치의 접근을 저장하지 못했습니다. 폴더를 다시 선택하거나 기존 권한을 사용할 수 있습니다." }
+        if restored < urls.count { notice = L("일부 위치의 접근을 저장하지 못했습니다. 폴더를 다시 선택하거나 기존 권한을 사용할 수 있습니다.", "Some locations couldn't be saved. Choose the folders again, or use the current permissions.") }
         if restored > 0 { useCurrentPermissions() }
     }
 

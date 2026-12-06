@@ -27,20 +27,31 @@ extension Color {
     }
 }
 
-private let korean = Locale(identifier: "ko_KR")
+enum AppLanguage { case korean, english }
+
+/// 화면 언어. 선호 언어 목록에 한국어가 있으면 한국어, 없으면 영어다.
+/// 시스템 설정의 앱별 언어나 `-AppleLanguages "(en)"` 실행 인자로 바꿀 수 있다.
+/// 테스트는 한국어 문구로 쓰여 있어 어느 Mac에서든 한국어로 돈다.
+var appLanguage: AppLanguage = NSClassFromString("XCTestCase") != nil || Locale.preferredLanguages.contains { $0.hasPrefix("ko") }
+    ? .korean : .english
+
+/// 화면 문구 한 쌍에서 지금 언어의 것을 고른다.
+func L(_ korean: String, _ english: String) -> String { appLanguage == .korean ? korean : english }
+
+private var korean: Locale { Locale(identifier: appLanguage == .korean ? "ko_KR" : "en_US") }
 
 func sizeText(_ bytes: Int64) -> String {
     bytes.formatted(.byteCount(style: .file).locale(korean))
 }
 
 func agoText(_ date: Date?) -> String {
-    guard let date else { return "알 수 없음" }
+    guard let date else { return L("알 수 없음", "Unknown") }
     return date.formatted(Date.RelativeFormatStyle(presentation: .numeric, unitsStyle: .wide, locale: korean))
 }
 
 /// "2025. 4. 5."처럼 날짜만, 또는 시각까지.
 func dateText(_ date: Date?, time: Date.FormatStyle.TimeStyle = .omitted) -> String {
-    date?.formatted(Date.FormatStyle(date: .numeric, time: time, locale: korean)) ?? "알 수 없음"
+    date?.formatted(Date.FormatStyle(date: .numeric, time: time, locale: korean)) ?? L("알 수 없음", "Unknown")
 }
 
 /// 스캔한 날을 "12월 1일"처럼 짧게.
@@ -52,9 +63,9 @@ func dayText(_ date: Date) -> String {
 func changeText(_ change: Item.Change?) -> String {
     switch change {
     case nil: ""
-    case .new: "새로 표시"
-    case .incomparable: "비교 불가"
-    case .bytes(0): "변화 없음"
+    case .new: L("새로 표시", "New")
+    case .incomparable: L("비교 불가", "Not comparable")
+    case .bytes(0): L("변화 없음", "No change")
     case .bytes(let delta): (delta > 0 ? "+" : "−") + sizeText(abs(delta))
     }
 }

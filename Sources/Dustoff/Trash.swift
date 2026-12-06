@@ -50,14 +50,14 @@ enum Trash {
 
         var message: String {
             switch self {
-            case .notAllowed: "Dustoff가 옮기지 않는 위치입니다."
-            case .volumeUnavailable: "저장 장치의 연결이 바뀌었습니다. 다시 연결하고 스캔하세요."
-            case .missing: "스캔한 뒤에 없어졌습니다."
-            case .notFileOrFolder: "일반 파일이나 폴더가 아닙니다."
-            case .changed: "스캔한 뒤에 바뀌었습니다. 다시 스캔해서 확인하세요."
-            case .running: "앱이 실행 중입니다."
-            case .appNotMoved: "앱 본체를 옮기지 못해 그대로 두었습니다."
-            case .noPermission: "옮길 권한이 없습니다. Finder에서 직접 휴지통으로 옮길 수 있습니다."
+            case .notAllowed: L("Dustoff가 옮기지 않는 위치입니다.", "Dustoff doesn't move items from this location.")
+            case .volumeUnavailable: L("저장 장치의 연결이 바뀌었습니다. 다시 연결하고 스캔하세요.", "The drive's connection changed. Reconnect it and scan again.")
+            case .missing: L("스캔한 뒤에 없어졌습니다.", "It's gone since the scan.")
+            case .notFileOrFolder: L("일반 파일이나 폴더가 아닙니다.", "It isn't a regular file or folder.")
+            case .changed: L("스캔한 뒤에 바뀌었습니다. 다시 스캔해서 확인하세요.", "It changed since the scan. Scan again to check it.")
+            case .running: L("앱이 실행 중입니다.", "The app is running.")
+            case .appNotMoved: L("앱 본체를 옮기지 못해 그대로 두었습니다.", "Left in place because the app itself couldn't be moved.")
+            case .noPermission: L("옮길 권한이 없습니다. Finder에서 직접 휴지통으로 옮길 수 있습니다.", "Dustoff isn't allowed to move it. You can move it to the Trash in Finder.")
             case .failed(let reason): reason
             }
         }
