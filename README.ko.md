@@ -8,7 +8,18 @@
 
 ## 왜 Dustoff인가요?
 
-<p align="center"><img src="docs/comics/why-ko.png" alt="네컷만화: 저장 공간이 꽉 차고, 정리 앱은 1,204개라고만 하고, 알고 보니 안 쓰는 앱과 오래된 폴더가 공간을 차지했고, Dustoff는 경로를 보여주고 확인한 것만 옮긴다" width="760"></p>
+<p align="center"><img src="docs/images/comic-why.png" alt="네컷만화: 흰 고양이가 꽉 찬 저장 공간을 보고, 버튼 하나짜리 정리 앱을 의심하고, 책상 주변의 먼지 쌓인 물건을 발견하고, 체크한 것만 휴지통으로 옮긴다" width="860"></p>
+
+<table>
+<tr>
+<td width="50%"><strong>①</strong> 저장 공간이 거의 꽉 찼습니다.</td>
+<td width="50%"><strong>②</strong> 버튼 하나짜리 정리 앱은 무엇을 지울지 알려 주지 않습니다.</td>
+</tr>
+<tr>
+<td><strong>③</strong> 알고 보니 안 여는 앱과 오래 손대지 않은 폴더가 자리를 차지하고 있었습니다.</td>
+<td><strong>④</strong> Dustoff는 경로를 하나하나 보여 주고, 애매한 것은 체크하지 않고, 확인한 것만 휴지통으로 옮깁니다.</td>
+</tr>
+</table>
 
 Finder에서 용량은 볼 수 있지만, 어떤 앱을 아직 쓰는지, 파일이 어느 프로젝트에 속하는지, 실제로 무엇이 옮겨질지는 따로 확인해야 합니다. Dustoff는 정리 후보, 선택한 경로, 이동 직전의 최종 확인을 한 창에 모았습니다.
 
@@ -20,7 +31,18 @@ Finder에서 용량은 볼 수 있지만, 어떤 앱을 아직 쓰는지, 파일
 
 ## 사용 방법
 
-<p align="center"><img src="docs/comics/how-ko.png" alt="네컷만화: 열면 조사하고, 날짜와 크기를 보고 체크하고, 앱 정리 메이드는 동의한 것만 체크하고, 경로를 모두 확인한 뒤 휴지통으로 옮긴다" width="760"></p>
+<p align="center"><img src="docs/images/comic-how.png" alt="네컷만화: 고양이가 조사를 시작하고, 가장 큰 항목을 가리키고, 대화창의 앱 정리 메이드에게 답하고, 휴지통 이동을 확인한다" width="860"></p>
+
+<table>
+<tr>
+<td width="50%"><strong>①</strong> Dustoff를 열면 맥을 조사합니다.</td>
+<td width="50%"><strong>②</strong> 마지막 사용일과 크기를 보고 체크합니다.</td>
+</tr>
+<tr>
+<td><strong>③</strong> 대화창의 앱 정리 메이드에게 물어보세요. 동의한 것만 체크합니다.</td>
+<td><strong>④</strong> 경로를 모두 확인하고 옮깁니다. 휴지통으로 가니 되돌릴 수 있습니다.</td>
+</tr>
+</table>
 
 ## 설계 원칙
 

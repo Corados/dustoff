@@ -14,7 +14,18 @@
 
 ## Why Dustoff?
 
-<p align="center"><img src="docs/comics/why-en.png" alt="Four-panel comic: the disk fills up, a cleaner app only says 1,204 items, the space turns out to be unused apps and old folders, and Dustoff shows the exact paths and moves only what you confirm" width="760"></p>
+<p align="center"><img src="docs/images/comic-why.png" alt="Four-panel comic: a white cat sees a full storage bar, distrusts a one-button cleaner, finds dusty unused things around the desk, and moves only what it checked to the Trash" width="860"></p>
+
+<table>
+<tr>
+<td width="50%"><strong>①</strong> The disk is almost full.</td>
+<td width="50%"><strong>②</strong> A one-button cleaner will not say what it is about to remove.</td>
+</tr>
+<tr>
+<td><strong>③</strong> The space is taken by apps nobody opens and folders nobody touched in a long time.</td>
+<td><strong>④</strong> Dustoff shows each path, leaves uncertain items unchecked, and moves only what you confirm to the Trash.</td>
+</tr>
+</table>
 
 Finder can tell you how big a folder is. It takes longer to work out which apps are still in use, which files belong to a project, and what will actually move when you clean up. Dustoff puts the scan, the items you want to review, and the final list of paths on one screen.
 
@@ -26,7 +37,18 @@ Finder can tell you how big a folder is. It takes longer to work out which apps 
 
 ## How to use it
 
-<p align="center"><img src="docs/comics/how-en.png" alt="Four-panel comic: Dustoff scans on launch, you check items by last-used date and size, the Cleaning Maid checks only what you agree to, and you confirm every path before moving them to the Trash" width="760"></p>
+<p align="center"><img src="docs/images/comic-how.png" alt="Four-panel comic: the cat starts a scan, points at the largest item, answers the Cleaning Maid in the chat, and confirms the move to the Trash" width="860"></p>
+
+<table>
+<tr>
+<td width="50%"><strong>①</strong> Open Dustoff and it scans your Mac.</td>
+<td width="50%"><strong>②</strong> Check items by last-used date and size.</td>
+</tr>
+<tr>
+<td><strong>③</strong> Ask the Cleaning Maid in the chat. It checks only what you agree to.</td>
+<td><strong>④</strong> Review every path and confirm. Everything goes to the Trash, so you can put it back.</td>
+</tr>
+</table>
 
 ## Design choices
 
