@@ -20,12 +20,31 @@ Try it with disposable files. If something breaks, tell us your macOS version, D
 
 ## Core features
 
-- **Find unused apps and leftovers.** Review each app's last recorded use alongside the space taken by the app and its related files. A separate list shows Library files whose app Dustoff could not find.
-- **Find large files and old folders.** Scan your Mac, SD cards and connected drives. Search by name or narrow the list to videos in a particular folder.
-- **See what grew.** Usage Changes compares your home folders with the most recent scan from an earlier day.
-- **See what AI tools store.** Check the disk space used by five Claude and Codex cache folders, Ollama models, Hugging Face Hub storage and Claude's virtual machine. In this build, all eight locations are size only. [Cache verification procedure](docs/ai-storage-verification.md)
-- **Review, keep or undo.** Mark items to keep across scans, confirm the paths you want to move to the macOS Trash, or undo the last move. Space becomes available when you empty the Trash.
-- **Ask in Korean or English.** Connect Claude Code or Codex to search the local scan results in your own words. You confirm the final move in the app.
+### Clean up apps and leftovers
+
+**Trash Candidates** shows apps that meet your cleanup criteria. Compare their last recorded use with the size of each app and its related files. In **All Apps**, you can also check an eligible app yourself, even if you used it recently. **Leftovers** lists Library files whose installed app Dustoff could not find, so you can review those files separately.
+
+### Find large files and old folders
+
+**Files** lists individual files by size. **Folders** shows folders that have not changed within the selected period. Both scans can include your Mac, SD cards and connected drives, so you can see where the space is going before deciding what to keep.
+
+### Clean up files with AI
+
+Open **Clean Up with AI** after a scan and connect Claude Code or Codex. Ask in Korean or English to search the scan results and bring matching files or folders into the list on the left. For example, “Show me only the videos in Downloads” finds video files in that folder, and “Show me the old `node_modules` folders I can reinstall” brings up candidates for review.
+
+You can ask the assistant to check specific eligible items. Items with a caution and files on external drives require your own check. Dustoff shows the selected paths in the confirmation window before you move anything to the Trash.
+
+### Inspect AI tool storage
+
+**AI Tool Storage** shows how much disk space is taken by Claude and Codex caches, Ollama models, Hugging Face Hub storage and Claude’s virtual machine. Each of the eight locations is size only in the current build. The tab includes an English prompt you can copy into the chat to ask what the scan found and what should be kept. [Cache verification procedure](docs/ai-storage-verification.md)
+
+### Track storage changes
+
+**Usage Changes** compares your home folder's disk usage with the most recent scan from an earlier day, so you can find folders that have grown.
+
+### Keep, review and undo
+
+Mark items **Keep** to take them out of future cleanup suggestions. Check the exact paths in the review panel and confirm the move to the macOS Trash. Use **Undo** to restore the last move. Disk space becomes available when you empty the Trash.
 
 ## Why Dustoff?
 
@@ -85,7 +104,7 @@ open build/Dustoff.app
 - **Language.** Dustoff shows Korean when Korean is in your preferred languages and English otherwise. To pick one for Dustoff only, use System Settings › General › Language & Region › Applications.
 - **Folder access.** Choose **Allow Folders Together…** and Command-click Documents, Downloads and Desktop together in the macOS picker. Dustoff remembers access to the chosen locations on this Mac. **Use Current Permissions** lets macOS prompt for individual locations as needed. Additional folders and drives can be authorized under **Storage → Allow Folders Together…**.
 - **SD card or external drive.** The launch scan includes folders and files on connected drives alongside the Mac. For drives connected later, press **Scan** on the Folders or Files tab. macOS permissions and the device's write access determine whether its files can be moved to the Trash.
-- **Optional chat.** Open **Clean Up with AI**, choose Claude or Codex and follow the installation and sign-in prompts. Try “Show only the videos from this project” or “Check only the cache for this app.”
+- **Optional chat.** Open **Clean Up with AI**, choose Claude or Codex and follow the installation and sign-in prompts. Try “Show only the videos from this project.”
 - **Refresh.** Press **Scan** again in the relevant tab after adding or changing files or connecting a drive. Ejecting a drive removes its results and selections from the list.
 
 ## Development
