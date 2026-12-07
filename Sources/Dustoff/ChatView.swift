@@ -89,6 +89,11 @@ struct ChatPane: View {
         .background(Surface.secondary)
         .task(id: "\(savedModel?.rawValue ?? "auto")/\(revision)/\(showsIntro)") {
             guard showsIntro else { return }
+            // 예시 화면은 설치된 CLI에 로그인 상태를 묻지 않는다.
+            if model.isExample {
+                resolved = (savedModel ?? .luna, .ready)
+                return
+            }
             let result = await ChatModel.resolve(savedModel)
             if !Task.isCancelled { resolved = result }
         }

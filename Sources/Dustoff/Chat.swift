@@ -309,6 +309,13 @@ extension Chat {
         - \(Category.files.title) (files): individual files of any age. The default lists large files on the Mac and files of any size on external drives. A filename query or folder_id also finds small Mac files.
         - \(Category.leftovers.title) (leftovers): Library files whose app could not be found. A command-line tool, or an app installed \
         somewhere unusual, may still use them.
+        - \(Category.aiStorage.title) (aiStorage): disk space used by AI tools. Its items are app caches that were verified as safe to move for the \
+        installed app version; each carries a caution, so only the person can tick them, one at a time. Its view_only rows (local model \
+        stores, the Claude virtual machine, caches not verified for this app version or whose app is running) are sizes for information \
+        only. Dustoff never moves them and you cannot tick or show them. Give the size and the reason from the tool. Do not add them to \
+        the size that could be moved. For local models the person can use the tools' own commands in a terminal (ollama list, \
+        ollama rm <model>, hf cache ls, hf cache rm <repo> --dry-run); those bypass the Trash and cannot be undone, and you cannot run them. \
+        Conversation history, logins and settings of AI tools are not scanned at all.
 
         ~/ refers to the Mac home folder. External paths begin with /Volumes/. Use the path from the list to scope an external search. The person checks external paths themselves.
 

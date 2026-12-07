@@ -102,6 +102,31 @@ enum MockData {
         }
     }
 
+    /// "AI 도구 저장공간" 예시. 검증된 캐시 둘과, 용량만 보여주는 위치들.
+    static var aiItems: [Item] {
+        [(AIStorage.Cache(tool: .claude, folder: "Cache"), 1.35, 1), (AIStorage.Cache(tool: .claude, folder: "GPUCache"), 0.006, 1)].map { cache, size, days in
+            Item(category: .aiStorage, name: sample + cache.name, lastDate: daysAgo(days),
+                 paths: [PathEntry(path: AIStorage.path(home, cache.components), bytes: gb(size), caution: cache.caution)], regenerable: true)
+        }
+    }
+
+    static var aiRows: [AIStorage.Row] {
+        let codex = AIStorage.Cache(tool: .codex, folder: "Code Cache")
+        return [
+            AIStorage.Row(name: sample + L("Ollama 모델", "Ollama models"), path: home + "/.ollama/models", measure: .bytes(gb(25.8)),
+                          reason: L("오프라인 작업이나 다른 프로젝트가 쓰는 모델일 수 있고, 직접 만든 모델은 다시 받을 수 없어 Dustoff에서 옮기지 않습니다.",
+                                    "Offline work or other projects may depend on these models, and models you built cannot be downloaded again, so Dustoff doesn't move them.")),
+            AIStorage.Row(name: sample + L("Claude 작업용 가상 머신", "Claude virtual machine"), path: home + "/Library/Application Support/Claude/vm_bundles",
+                          measure: .bytes(gb(18.4)),
+                          reason: L("Claude 작업용 가상 디스크가 포함되어 있어 Dustoff에서 옮기지 않습니다.", "It contains the virtual disk Claude works in, so Dustoff doesn't move it.")),
+            AIStorage.Row(name: sample + L("Hugging Face Hub 저장소", "Hugging Face Hub storage"), path: home + "/.cache/huggingface/hub", measure: .unreadable,
+                          reason: L("모델과 데이터셋, 함께 쓰는 파일이 섞여 있고 다른 프로젝트가 쓸 수 있어 Dustoff에서 옮기지 않습니다.",
+                                    "It mixes models, datasets and shared files that other projects may use, so Dustoff doesn't move it.")),
+            AIStorage.Row(name: sample + codex.name, path: AIStorage.path(home, codex.components), measure: .bytes(gb(0.0008)),
+                          reason: AIStorage.Hold.unverified.reason(.codex), caution: codex.caution),
+        ]
+    }
+
     static let usage: [UsageRow] = [
         ("", 412.6), ("/Library", 148.3), ("/Library/Application Support", 61.2), ("/Library/Containers", 44.9),
         ("/Library/Developer", 23.4), ("/Desktop", 96.7), ("/Desktop/github", 71.5), ("/Movies", 58.1),

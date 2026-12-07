@@ -31,30 +31,40 @@ enum PhotoLibrary {
 }
 
 enum DirectoryEntries {
-    /// Read only entry names, with no per-child stat or resource-value prefetch.
-    static func names(at path: String, issue: (String) -> Void) -> [String]? {
-        let descriptor = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
-        guard descriptor >= 0 else { issue(path); return nil }
+    static let openFlags = O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC
+
+    static func openDirectory(_ name: String, at parent: Int32 = AT_FDCWD) -> UnsafeMutablePointer<DIR>? {
+        let descriptor = openat(parent, name, openFlags)
+        guard descriptor >= 0 else { return nil }
         guard let directory = fdopendir(descriptor) else {
             close(descriptor)
-            issue(path)
             return nil
         }
-        defer { closedir(directory) }
+        return directory
+    }
 
+    /// Read only entry names, with no per-child stat or resource-value prefetch.
+    static func names(at path: String, issue: (String) -> Void) -> [String]? {
+        guard let directory = openDirectory(path) else { issue(path); return nil }
+        defer { closedir(directory) }
+        guard let names = names(in: directory) else { issue(path); return nil }
+        return names
+    }
+
+    static func names(in directory: UnsafeMutablePointer<DIR>) -> [String]? {
         var names: [String] = []
         while !Task.isCancelled {
             errno = 0
             guard let entry = readdir(directory) else {
-                guard errno == 0 else { issue(path); return nil }
-                return names
+                return errno == 0 ? names : nil
             }
             let length = Int(entry.pointee.d_namlen)
             let name = withUnsafePointer(to: &entry.pointee.d_name) {
                 let bytes = UnsafeRawPointer($0).assumingMemoryBound(to: UInt8.self)
                 return String(bytes: UnsafeBufferPointer(start: bytes, count: length), encoding: .utf8)
             }
-            if let name, name != ".", name != ".." { names.append(name) }
+            guard let name else { return nil }
+            if name != ".", name != ".." { names.append(name) }
         }
         return nil
     }

@@ -1,3 +1,4 @@
+import CoreServices
 import ScreenCaptureKit
 import SwiftUI
 
@@ -43,6 +44,9 @@ struct DustoffApp: App {
                 .onChange(of: model.isConfirming) {
                     if !model.isConfirming { Task { await model.scanReadyAtLaunch() } }
                 }
+                .task(id: model.folderAccess.configured) {
+                    if model.folderAccess.configured { await model.watchDownloads() }
+                }
                 .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didMountNotification)) { _ in
                     guard model.folderAccess.configured else { return }
                     model.folderAccess.restore()
@@ -60,6 +64,65 @@ struct DustoffApp: App {
                 }
         }
         .defaultSize(width: 1040, height: 680)
+    }
+}
+
+/// Finder와 다른 앱에서 파일을 지우거나 이름을 바꿀 때 이미 조사한 항목만 다시 확인한다.
+@MainActor final class DownloadsChanges {
+    private let stream: FSEventStreamRef
+
+    init?(directory: URL, receive: @escaping (Set<String>) -> Void) {
+        let root = directory.path
+        guard let canonical = realpath(root, nil) else { return nil }
+        let watched = String(cString: canonical)
+        free(canonical)
+        let handler = Handler { paths in
+            let mapped = paths.compactMap { path -> String? in
+                if path == watched { return root }
+                guard path.hasPrefix(watched + "/") else { return nil }
+                return root + path.dropFirst(watched.count)
+            }
+            if !mapped.isEmpty { receive(Set(mapped)) }
+        }
+        var context = FSEventStreamContext(
+            version: 0, info: Unmanaged.passUnretained(handler).toOpaque(),
+            retain: { UnsafeRawPointer(Unmanaged<Handler>.fromOpaque($0!).retain().toOpaque()) },
+            release: { Unmanaged<Handler>.fromOpaque($0!).release() }, copyDescription: nil
+        )
+        let flags = FSEventStreamCreateFlags(kFSEventStreamCreateFlagFileEvents | kFSEventStreamCreateFlagUseCFTypes |
+                                             kFSEventStreamCreateFlagWatchRoot)
+        let callback: FSEventStreamCallback = { _, info, count, paths, flags, _ in
+            guard let info else { return }
+            let values = Unmanaged<CFArray>.fromOpaque(paths).takeUnretainedValue() as NSArray
+            let interesting = FSEventStreamEventFlags(kFSEventStreamEventFlagItemRemoved | kFSEventStreamEventFlagItemRenamed |
+                                                      kFSEventStreamEventFlagMustScanSubDirs | kFSEventStreamEventFlagRootChanged)
+            let changed = Set((0..<count).compactMap { index in
+                flags[index] & interesting != 0 ? values[index] as? String : nil
+            })
+            if !changed.isEmpty { Unmanaged<Handler>.fromOpaque(info).takeUnretainedValue().receive(changed) }
+        }
+        let stream = withExtendedLifetime(handler) {
+            FSEventStreamCreate(nil, callback, &context, [watched] as CFArray, FSEventStreamEventId(kFSEventStreamEventIdSinceNow), 0.2, flags)
+        }
+        guard let stream else { return nil }
+        FSEventStreamSetDispatchQueue(stream, .main)
+        guard FSEventStreamStart(stream) else {
+            FSEventStreamInvalidate(stream)
+            FSEventStreamRelease(stream)
+            return nil
+        }
+        self.stream = stream
+    }
+
+    deinit {
+        FSEventStreamStop(stream)
+        FSEventStreamInvalidate(stream)
+        FSEventStreamRelease(stream)
+    }
+
+    private final class Handler {
+        let receive: (Set<String>) -> Void
+        init(_ receive: @escaping (Set<String>) -> Void) { self.receive = receive }
     }
 }
 
@@ -90,7 +153,7 @@ final class MemoryDefaults: UserDefaults {
 /// 앱이 맨 앞에 있어야 해서, 터미널에서 직접 실행하지 않고 `open`으로 띄운다.
 @MainActor enum Snapshot {
     private enum Scene: String, CaseIterable {
-        case apps, folders, files, leftovers, usage, kept, confirm, moved, scanning, scanningApps, chatStart, chat, chatWaiting
+        case apps, folders, files, leftovers, aiStorage, usage, kept, confirm, moved, scanning, scanningApps, chatStart, chat, chatWaiting
         /// 목록이 창보다 길 때, AI가 화면에 띄운 항목이 보이는 자리까지 목록이 따라가는지 본다.
         case shown
         /// `--live-chat`를 붙였을 때만 찍는다. 예시 목록을 놓고 진짜 Claude Code 세션과 대화한다.
@@ -156,6 +219,11 @@ final class MemoryDefaults: UserDefaults {
         case .leftovers:
             model.category = .leftovers
             model.focusedID = "leftover:com.example.oldgame"
+        case .aiStorage:
+            model.category = .aiStorage
+            model.items += MockData.aiItems
+            model.aiRows = MockData.aiRows
+            model.toggle(MockData.aiItems[0].id)
         case .usage:
             model.category = .usage
         case .kept:

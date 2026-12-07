@@ -125,7 +125,8 @@ import XCTest
         scan.report(.init(done: 1, total: 4, current: "DCIM", visited: 10), device: "card", name: "SD")
         XCTAssertEqual(model.progress?.current, "SD · DCIM")
         XCTAssertEqual(model.progress?.visited, 110)
-        XCTAssertEqual(try XCTUnwrap(model.scanFraction), 0.15, accuracy: 0.001)
+        // 조사 탭 여섯 개 가운데 폴더와 파일 두 개가 0.375씩 진행됐다.
+        XCTAssertEqual(try XCTUnwrap(model.scanFraction), 0.125, accuracy: 0.001)
         model.category = .files
         scan.report(.init(done: 0, total: 4, current: "", visited: 0), device: "card", name: "SD")
         XCTAssertEqual(model.scanFraction, 0.375)
@@ -193,6 +194,43 @@ import XCTest
         model.showOverview()
         XCTAssertTrue(model.visible.contains { $0.id == newFile })
         XCTAssertFalse(model.isScanned(.usage))
+    }
+
+    func testExternalDownloadRemovalUpdatesTheListReviewAndSearch() async throws {
+        let removed = try write("Downloads/remove.mov")
+        let small = try write("Downloads/remove-small.mov", size: 0)
+        let kept = try write("Downloads/keep.mov")
+        let model = model(.files)
+        await scan(model)
+        let query = FolderScan.FileQuery(name: "remove", folder: nil)
+        let found = await model.findFiles(query, home: home)
+        XCTAssertTrue(found)
+        XCTAssertEqual(Set(model.visible.map(\.id)), [removed, small])
+        model.toggle(removed)
+        model.addRowsToReview([small])
+        XCTAssertEqual(model.focusedID, removed)
+        XCTAssertEqual(Set(model.selectedEntries.map(\.path)), [removed, small])
+
+        let watcher = try XCTUnwrap(DownloadsChanges(directory: home.appendingPathComponent("Downloads")) {
+            model.downloadsChanged($0)
+        })
+        defer { withExtendedLifetime(watcher) {} }
+        try fm.removeItem(atPath: removed)
+        try fm.moveItem(atPath: small, toPath: bin.appendingPathComponent("renamed.mov").path)
+        let deadline = ContinuousClock.now + .seconds(4)
+        while !model.visible.isEmpty && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+
+        XCTAssertTrue(model.visible.isEmpty)
+        XCTAssertNil(model.focusedID)
+        XCTAssertTrue(model.selectedEntries.isEmpty)
+        XCTAssertTrue(model.reviewEntries.isEmpty)
+        model.clearFilter()
+        XCTAssertEqual(model.visible.map(\.id), [kept])
+        let foundAgain = await model.findFiles(query, home: home)
+        XCTAssertTrue(foundAgain)
+        XCTAssertTrue(model.visible.isEmpty)
     }
 
     func testOneWalkFillsFoldersAndBigFilesAndOtherListsSurviveIt() async throws {
@@ -387,6 +425,54 @@ import XCTest
 
         XCTAssertEqual(model.lastMove?.failed, [Trash.Failure(path: video, reason: .changed)])
         XCTAssertTrue(fm.fileExists(atPath: video))
+    }
+
+    func testAppsWithoutRemovalPermissionStayInAllAppsOnly() async throws {
+        let removable = try makeApp("Tool.app", id: "com.example.tool")
+        let blocked = try makeApp("ReadOnly/Locked.app", id: "com.example.locked")
+        let parent = home.appendingPathComponent("Applications/ReadOnly").path
+        try fm.setAttributes([.posixPermissions: 0o555], ofItemAtPath: parent)
+        defer { try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: parent) }
+
+        let model = model(.apps)
+        await scan(model)
+        XCTAssertEqual(model.visible.map(\.id), [removable])
+        model.showAllApps = true
+        XCTAssertEqual(Set(model.visible.map(\.id)), [removable, blocked])
+        XCTAssertFalse(model.canPersonSelect(try XCTUnwrap(model.visible.first { $0.id == blocked })))
+        model.toggle(blocked)
+        XCTAssertTrue(model.selectedEntries.isEmpty)
+    }
+
+    func testAllAppsLetsYouChooseOnlyTheBundleOfARecentSmallApp() async throws {
+        let app = try makeApp("Recent Tool.app", id: "com.example.tool")
+        let cache = try write("Library/Caches/com.example.tool/blob").replacingOccurrences(of: "/blob", with: "")
+        let model = model(.apps)
+        model.minimumBytes = 100_000_000
+        model.thresholdDays = 90
+        await scan(model)
+        model.reportUse(for: app)
+        XCTAssertTrue(model.visible.isEmpty)
+
+        model.showAllApps = true
+        let row = try XCTUnwrap(model.visible.first)
+        XCTAssertTrue(model.canPersonSelect(row))
+        XCTAssertFalse(model.canPersonSelect(row, path: cache))
+        XCTAssertEqual(model.assistantSelect(app, true), .blocked)
+        model.toggleVisibleChecks()
+        XCTAssertTrue(model.selectedEntries.isEmpty)
+
+        model.toggle(app)
+        XCTAssertEqual(model.selectedEntries.map(\.path), [app])
+        XCTAssertEqual(model.reviewEntries.map(\.path), [app])
+        model.setReviewChecks([app], to: false)
+        XCTAssertTrue(model.reviewEntries.isEmpty)
+        model.personSet(app, in: app, to: true)
+        model.showOverview()
+        XCTAssertTrue(model.trashSelected(expecting: [app], home: home.path, mover: fakeTrash))
+        XCTAssertEqual(model.lastMove?.moved.map(\.original), [app])
+        XCTAssertEqual(model.lastMove?.failed, [])
+        XCTAssertTrue(fm.fileExists(atPath: cache))
     }
 
     func testTrashLeavesAnAppWhoseIdentifierChangedAfterTheScan() async throws {

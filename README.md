@@ -12,6 +12,21 @@
 
 <p align="center"><img src="docs/images/review-en.png" alt="Dustoff's review list and the Cleaning Maid chat, shown with sample data" width="860"></p>
 
+## Help make Dustoff more reliable
+
+Dustoff is an early macOS app. We could use help reproducing crashes and slowdowns when the scan fills the list, when items are checked, or when a file disappears from a scanned folder while Dustoff is open.
+
+Try it with disposable files. If something breaks, tell us your macOS version, Dustoff commit or build, which tab was open, and what you did just before the problem. A crash stack with personal paths removed or a screen recording made with sample data helps us reproduce it. [Report a bug](https://github.com/Corados/dustoff/issues/new?template=bug_report.md)
+
+## Core features
+
+- **Find unused apps and leftovers.** Review each app's last recorded use alongside the space taken by the app and its related files. A separate list shows Library files whose app Dustoff could not find.
+- **Find large files and old folders.** Scan your Mac, SD cards and connected drives. Search by name or narrow the list to videos in a particular folder.
+- **See what grew.** Usage Changes compares your home folders with the most recent scan from an earlier day.
+- **See what AI tools store.** Check the disk space used by five Claude and Codex cache folders, Ollama models, Hugging Face Hub storage and Claude's virtual machine. In this build, all eight locations are size only. [Cache verification procedure](docs/ai-storage-verification.md)
+- **Review, keep or undo.** Mark items to keep across scans, confirm the paths you want to move to the macOS Trash, or undo the last move. Space becomes available when you empty the Trash.
+- **Ask in Korean or English.** Connect Claude Code or Codex to search the local scan results in your own words. You confirm the final move in the app.
+
 ## Why Dustoff?
 
 <p align="center"><img src="docs/images/comic-why.png" alt="Four-panel comic: a white cat sees a full storage bar, distrusts a one-button cleaner, finds dusty unused things around the desk, and moves only what it checked to the Trash" width="860"></p>
@@ -31,7 +46,7 @@ Finder can tell you how big a folder is. It takes longer to work out which apps 
 
 | What you do | What happens |
 |---|---|
-| Open Dustoff | Apps and leftovers start immediately. On the first launch, choose how to authorize folders to start the file, folder and disk usage scans. All five lists start automatically on later launches. |
+| Open Dustoff | Dustoff starts scanning apps, leftovers and AI tool storage. On the first launch, choose folder access to start the file, folder and disk usage scans. All six lists populate automatically on later launches. |
 | Browse the list, or ask for something specific in chat | The left list shows the matching items. **Show Full List** returns to the full scan without starting over. |
 | Check the items, then review and confirm | The confirmation shows the exact paths and their sizes. Dustoff moves only the confirmed items to the macOS Trash. |
 
@@ -58,7 +73,7 @@ Finder can tell you how big a folder is. It takes longer to work out which apps 
 
 ## Quick start
 
-**Requirements** macOS 15 or later and the Xcode Command Line Tools with Swift 6. The repository is private and requires GitHub access.
+**Requirements** macOS 15 or later and the Xcode Command Line Tools with Swift 6.
 
 ```sh
 git clone https://github.com/Corados/dustoff.git

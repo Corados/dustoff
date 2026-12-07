@@ -5,7 +5,7 @@ import Foundation
 /// 옮기거나 지우는 도구는 없고, 파일 내용은 보여주지 않는다.
 @MainActor final class ChatTools {
     static let names = ["list_candidates", "select", "show", "get_selection"]
-    static let lists: [Category] = [.apps, .folders, .files, .leftovers]
+    static let lists: [Category] = [.apps, .folders, .files, .leftovers, .aiStorage]
 
     /// 아직 스캔이 안 끝난 목록을 AI가 물었다. 스캔이 끝나면 AI에게 알려 주도록 대화 쪽에서 받는다.
     var onScanNeeded: (Category) -> Void = { _ in }
@@ -34,7 +34,10 @@ import Foundation
                     Read one of the app's scan lists: what was found, how large it is, and when it was last used or changed. \
                     Categories: apps (apps with no recent use, with the files they left in Library), folders (folders whose \
                     contents have not changed for the threshold period), files (single files over the size floor, any age), \
-                    leftovers (Library files for which no installed app was found; a command-line tool may still use them). \
+                    leftovers (Library files for which no installed app was found; a command-line tool may still use them), \
+                    aiStorage (disk space used by AI tools: items are app caches verified as safe to move, each with a caution, \
+                    so only the person can tick them; view_only rows are sizes for information only, with the reason Dustoff \
+                    never moves them, and they have no ids). \
                     Filter any category by name using query. For individual files use category files. Query can match part of the requested filename or relative path. Use folder_id \
                     to an item id from folders (or "selected" for the currently focused folder). When the user names a specific home \
                     directory, pass folder_path, e.g. "~/Downloads". For a topic or channel use query without guessing a directory. For videos use media_type "video"; return actual video files and exclude subtitles and JSON. Dustoff searches the local inventory built at launch and refreshed with 조사. These searches include small files and show matching rows on the left. \
@@ -100,7 +103,7 @@ import Foundation
 
     private func list(_ arguments: [String: Any]) async -> ToolOutput {
         guard let name = arguments["category"] as? String, let category = Category(rawValue: name), Self.lists.contains(category)
-        else { return failure("category must be one of: apps, folders, files, leftovers") }
+        else { return failure("category must be one of: apps, folders, files, leftovers, aiStorage") }
         guard hasUserRequest else { return failure("Wait for the person to say what they want investigated before reading a list.") }
         var query = (arguments["query"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         if query.hasPrefix(home + "/") { query = "~" + query.dropFirst(home.count) }
@@ -168,7 +171,8 @@ import Foundation
         let hasMoreBatches = targeted && model.moreFileMatches
         let remaining = max(0, all.count - withinBatch - page.count)
         var result: [String: Any] = [
-            "status": "ready", "category": name, "threshold_days": model.thresholdDays, "size_floor": sizeText(targeted ? 0 : model.minimumBytes),
+            "status": "ready", "category": name, "threshold_days": model.thresholdDays,
+            "size_floor": sizeText(targeted || category == .aiStorage ? 0 : model.minimumBytes),
             "total": batchStart + all.count, "total_is_exact": !hasMoreBatches && batchStart == 0,
             "offset": offset, "remaining": remaining + (hasMoreBatches ? 1 : 0), "items": page.map(describe),
         ]
@@ -176,6 +180,20 @@ import Foundation
             result["external_drives"] = model.volumes.map { shown($0.url.path) }
         }
         if targeted, let folder = model.fileQuery?.folder { result["folder_path"] = shown(folder) }
+        if category == .aiStorage {
+            // 용량만 보여주는 행에는 번호를 주지 않는다. 체크하거나 화면에 띄울 수 없다.
+            let rows = query.isEmpty ? model.aiRows : model.aiRows.filter { $0.name.localizedCaseInsensitiveContains(query) }
+            result["view_only"] = rows.map { row in
+                let size = switch row.measure {
+                case .bytes(let bytes): sizeText(bytes)
+                case .unreadable: "unreadable"
+                case .notFollowed: "not measured (a link or another volume)"
+                }
+                let reason = [row.reason, row.caution].compactMap { $0 }.joined(separator: " ")
+                return ["name": row.name, "size": size, "reason": reason]
+            }
+            result["total_ai_storage"] = sizeText(model.aiTotalBytes)
+        }
         if remaining > 0 { result["next_offset"] = offset + page.count }
         else if hasMoreBatches { result["next_offset"] = batchStart + FolderScan.FileQuery.limit }
         return json(result)

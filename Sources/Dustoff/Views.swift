@@ -13,7 +13,6 @@ struct RootView: View {
     @State private var showingIssues = false
     @State private var showingStorage = false
     @State private var preview: URL?
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     init(model: Model, chat: Chat, showingChat: Bool = false) {
         self.model = model
@@ -21,7 +20,6 @@ struct RootView: View {
         _showingChat = State(initialValue: showingChat)
     }
 
-    private var motion: Animation? { reduceMotion ? nil : .snappy(duration: 0.25) }
     private var title: String { model.isExample ? L("Dustoff · 예시 데이터", "Dustoff · Sample Data") : "Dustoff" }
 
     var body: some View {
@@ -50,11 +48,15 @@ struct RootView: View {
                     UsageTable(model: model)
                 case .kept:
                     KeptList(model: model)
+                case .aiStorage:
+                    AIStoragePrompt()
+                    Divider()
+                    AIStorageList(model: model)
                 default:
                     ItemTable(model: model, preview: $preview)
-                    if model.focused != nil {
+                    if let item = model.focused {
                         Divider()
-                        Detail(model: model, preview: $preview)
+                        Detail(model: model, preview: $preview, item: item)
                     }
                 }
             }
@@ -65,15 +67,11 @@ struct RootView: View {
                 VStack(spacing: 0) {
                     if !rows.isEmpty {
                         ActionBar(model: model, rows: rows, chosen: model.selectedEntries) { model.isConfirming = true }
-                            .transition(.move(edge: .bottom).combined(with: .opacity))
                     }
                     if showMoveStatus, let move = model.lastMove {
                         MoveStatus(model: model, move: move)
-                            .transition(.move(edge: .bottom).combined(with: .opacity))
                     }
                 }
-                .animation(motion, value: rows.isEmpty)
-                .animation(motion, value: showMoveStatus)
             }
             .inspector(isPresented: $showingChat) {
                 ChatPane(chat: chat, model: model, draft: $chatDraft)
@@ -127,10 +125,11 @@ struct RootView: View {
             if model.category == .apps {
                 ToolbarItem(placement: .primaryAction) {
                     Picker(L("표시할 앱", "Apps to Show"), selection: $model.showAllApps) {
-                        Text(L("검토할 앱", "To Review")).tag(false)
+                        Text(L("휴지통 이동 후보", "Trash Candidates")).tag(false)
                         Text(L("전체 앱", "All Apps")).tag(true)
                     }
                     .pickerStyle(.segmented)
+                    .onChange(of: model.showAllApps) { model.clearFilter() }
                 }
             }
             if !model.issues.isEmpty {
@@ -218,6 +217,9 @@ private struct Sidebar: View {
                 Label(Category.leftovers.title, systemImage: "questionmark.folder")
                     .badge(model.listed(.leftovers).count)
                     .tag(Category.leftovers)
+                Label(Category.aiStorage.title, systemImage: "cpu")
+                    .badge(model.listed(.aiStorage).count)
+                    .tag(Category.aiStorage)
             }
             Section(L("기록", "History")) {
                 Label(Category.usage.title, systemImage: "chart.bar")
@@ -254,6 +256,8 @@ private struct Summary: View {
         Group {
             if model.scanningVisibleList && model.resultIDs == nil {
                 scanSummary
+            } else if model.category == .aiStorage && model.resultIDs == nil {
+                aiSummary
             } else {
                 resultsSummary
             }
@@ -268,6 +272,7 @@ private struct Summary: View {
         case .overview: L("전체 조사 중", "Scanning Everything")
         case .apps: L("앱 확인 중", "Checking Apps")
         case .leftovers: L("앱 없는 파일 확인 중", "Checking Leftovers")
+        case .aiStorage: L("AI 도구 저장공간 확인 중", "Measuring AI Tool Storage")
         case .usage: L("용량 확인 중", "Measuring Usage")
         default: model.volumes.isEmpty ? L("홈 폴더 확인 중", "Checking Home Folder") : L("이 Mac과 외장 저장 장치 확인 중", "Checking This Mac and External Drives")
         }
@@ -313,11 +318,38 @@ private struct Summary: View {
         }
     }
 
+    /// 전체 사용량(옅은 바탕), 그중 옮길 수 있는 캐시(옅은 강조색), 그중 고른 것(진한 강조색)을 따로 보여준다.
+    private var aiSummary: some View {
+        let caches = model.inventoryRows(.aiStorage)
+        let total = model.aiTotalBytes
+        let movable = Model.bytes(caches)
+        let caption = model.isScanned(.aiStorage)
+            ? L("AI 도구가 쓰는 공간 · 휴지통으로 옮길 수 있는 캐시 \(caches.count)개(\(sizeText(movable)))",
+                "Used by AI tools · \(caches.count) caches you can move to the Trash (\(sizeText(movable)))")
+            : L("상단 조사 버튼으로 목록을 갱신하세요", "Press Scan at the top to update this list")
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                Text(sizeText(total))
+                    .font(.system(size: 30, weight: .semibold))
+                    .monospacedDigit()
+                Text(caption).foregroundStyle(.secondary)
+                Spacer()
+                if model.aiRows.contains(where: { $0.bytes == nil }) {
+                    Text(L("재지 못한 위치는 합계에서 빠졌습니다", "Unmeasured locations are left out of the total"))
+                        .foregroundStyle(.secondary)
+                }
+            }
+            UsageBar(solid: Double(Model.bytes(caches, selectedOnly: true)) / Double(max(1, total)),
+                     tinted: Double(movable) / Double(max(1, total)))
+        }
+    }
+
     private var resultsSummary: some View {
         let category = model.category ?? .apps
         let showsBar = category != .usage && category != .kept && category != .overview
         let scoped = model.resultIDs != nil
-        let rows = scoped || category == .overview ? model.unsortedVisible : model.inventoryRows(category).filter { $0.lastDate != nil }
+        let inventory = scoped || category == .overview ? model.unsortedVisible : (showsBar ? model.inventoryRows(category) : [])
+        let rows = scoped || category == .overview ? inventory : inventory.filter { $0.lastDate != nil }
         let allBytes = showsBar ? Model.bytes(scoped ? rows : model.all(category)) : 0
         let staleBytes = showsBar ? Model.bytes(rows) : 0
         let headline =
@@ -333,7 +365,7 @@ private struct Summary: View {
                 Text(headline)
                     .font(.system(size: 30, weight: .semibold))
                     .monospacedDigit()
-                Text(caption(category, rowCount: rows.count))
+                Text(caption(category, rowCount: rows.count, inventoryCount: inventory.count))
                     .foregroundStyle(.secondary)
                 Spacer()
                 if let query = model.fileQuery, scoped {
@@ -348,7 +380,8 @@ private struct Summary: View {
                 }
             }
             if showsBar {
-                let selectedBytes = Model.bytes(scoped ? rows : model.listed(category), selectedOnly: true)
+                let selectable = !scoped && category == .files ? model.listed(.files) : inventory
+                let selectedBytes = Model.bytes(selectable, selectedOnly: true)
                 UsageBar(
                     solid: Double(selectedBytes) / Double(max(1, allBytes)),
                     tinted: Double(staleBytes) / Double(max(1, allBytes)))
@@ -366,7 +399,7 @@ private struct Summary: View {
         }
     }
 
-    private func caption(_ category: Category, rowCount: Int) -> String {
+    private func caption(_ category: Category, rowCount: Int, inventoryCount: Int) -> String {
         if category == .kept { return L("계속 보관하는 항목 · 검토 목록과 합계에서 빠지고 휴지통으로 옮길 수 없습니다", "Items you keep · left out of review lists and totals, and never moved to the Trash") }
         if model.resultIDs != nil, model.fileQuery == nil { return L("대화에서 찾은 항목 · \(rowCount)개", "Found in chat · \(rowCount) items") }
         if category == .overview { return L("조사한 항목 모아보기", "Everything scanned so far") }
@@ -379,18 +412,20 @@ private struct Summary: View {
                 let kind = query.videosOnly ? L("영상 ", "video ") : ""
                 return L("\(scope) \(query.name) · \(kind)\(rowCount)개", "\(scope) \(query.name) · \(rowCount) \(kind)files") + page
             }
-            return L("파일 \(model.inventoryRows(.files).count)개", "\(model.inventoryRows(.files).count) files")
+            return L("파일 \(inventoryCount)개", "\(inventoryCount) files")
+        case .aiStorage:
+            return L("AI 도구 캐시 \(rowCount)개", "\(rowCount) AI tool caches")
         case .leftovers:
             if model.leftoversUnavailable { return L("Spotlight의 앱 목록을 쓸 수 없어 판단하지 않았습니다", "Spotlight's app list is unavailable, so leftovers were not judged") }
-            return L("\(model.thresholdDays)일 넘게 바뀌지 않은, 연결된 앱을 찾지 못한 항목 \(model.stale(category).count)개", "\(model.stale(category).count) items with no matching app, unchanged for over \(model.thresholdDays) days")
+            return L("\(model.thresholdDays)일 넘게 바뀌지 않은, 연결된 앱을 찾지 못한 항목 \(rowCount)개", "\(rowCount) items with no matching app, unchanged for over \(model.thresholdDays) days")
         case .usage:
             guard let home = model.usageHome else { return "" }
             guard let date = model.baselineDate(.usage) else { return L("홈 폴더 전체 · 다음 날 스캔부터 변화를 보여줍니다", "Whole home folder · changes appear from tomorrow's scan") }
             return L("홈 폴더 전체 · \(dayText(date)) 스캔 이후 \(changeText(home.change))", "Whole home folder · \(changeText(home.change)) since the \(dayText(date)) scan")
         default:
             let what = category == .apps ? L("최근 사용 기록이 없는 앱", "apps with no recorded use") : L("변경 기록이 없는 폴더", "folders with no changes")
-            var text = L("\(model.thresholdDays)일 넘게 \(what) \(model.stale(category).count)개", "\(model.stale(category).count) \(what) for over \(model.thresholdDays) days")
-            let unknown = model.unknown(category).count
+            var text = L("\(model.thresholdDays)일 넘게 \(what) \(rowCount)개", "\(rowCount) \(what) for over \(model.thresholdDays) days")
+            let unknown = inventoryCount - rowCount
             if unknown > 0 { text += L(" · 날짜를 알 수 없는 것 \(unknown)개", " · \(unknown) with unknown dates") }
             return text
         }
@@ -449,7 +484,6 @@ private struct ScanBar: View {
     }
 }
 
-/// 불러오는 중임을 알리는 느린 깜박임. 단색의 투명도만 바꾸고, 동작 줄이기가 켜져 있으면 멈춘다.
 struct Pulse: ViewModifier {
     let active: Bool
     @State private var dim = false
@@ -466,37 +500,31 @@ struct Pulse: ViewModifier {
 /// 스캔 결과가 아직 없을 때 목록 자리를 채우는 자리표시 행.
 private struct SkeletonRows: View {
     var body: some View {
-        GeometryReader { area in
+        Canvas { context, size in
             let widths: [CGFloat] = [0.44, 0.33, 0.5, 0.38, 0.28]
-            let rows = min(16, max(1, Int(area.size.height / 28)))
-            VStack(spacing: 0) {
-                ForEach(0..<rows, id: \.self) { index in
-                    HStack(spacing: 12) {
-                        bar(13)
-                        bar(area.size.width * widths[index % widths.count])
-                        Spacer(minLength: 4)
-                        bar(area.size.width * 0.12)
-                        bar(area.size.width * 0.08)
-                    }
-                    .padding(.horizontal, 10)
-                    .frame(height: 28)
-                    .background(index.isMultiple(of: 2) ? Color.primary.opacity(0.035) : .clear,
-                                in: RoundedRectangle(cornerRadius: 5))
+            let width = size.width - 20
+            guard width > 60, size.height >= 36 else { return }
+            let rows = Int(min(16, (size.height - 8) / 28))
+            for index in 0..<rows {
+                let top = 8 + CGFloat(index) * 28
+                if index.isMultiple(of: 2) {
+                    let stripe = CGRect(x: 10, y: top, width: width, height: 28)
+                    context.fill(Path(roundedRect: stripe, cornerRadius: 5), with: .color(.primary.opacity(0.035)))
+                }
+                for (x, length) in [(20, 13), (45, width * widths[index % widths.count]),
+                                    (width * 0.75, width * 0.12), (width * 0.9, width * 0.08)] {
+                    let bar = CGRect(x: x, y: top + 8, width: length, height: 11)
+                    context.fill(Path(roundedRect: bar, cornerRadius: 3), with: .color(.secondary.opacity(0.36)))
                 }
             }
-            .padding(.horizontal, 10)
-            .padding(.top, 8)
-            .modifier(Pulse(active: true))
         }
+        .background(Surface.base, ignoresSafeAreaEdges: [])
         .clipped()
         .allowsHitTesting(false)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(L("조사 결과를 불러오는 중", "Loading scan results"))
     }
 
-    private func bar(_ width: CGFloat) -> some View {
-        RoundedRectangle(cornerRadius: 3).fill(.secondary.opacity(0.36)).frame(width: width, height: 11)
-    }
 }
 
 private struct ItemTable: View {
@@ -505,25 +533,20 @@ private struct ItemTable: View {
 
     var body: some View {
         let rows = model.visible
-        if rows.isEmpty && model.scanningVisibleList {
-            SkeletonRows()
-        } else {
-            ScrollViewReader { proxy in
-                tables(rows)
-                    .background {
-                        let state = model.headerCheckState(for: rows)
-                        SelectionHeader(state: state ?? .none, enabled: state != nil, toggle: model.toggleVisibleChecks)
-                            .id(model.category)
+        ScrollViewReader { proxy in
+            tables(rows)
+                .background {
+                    let state = model.headerCheckState(for: rows)
+                    SelectionHeader(state: state ?? .none, enabled: state != nil, toggle: model.toggleVisibleChecks)
+                        .id(model.category)
+                }
+                .onChange(of: model.focusedID) { _, id in
+                    guard let id, rows.contains(where: { $0.id == id }) else { return }
+                    // Let NSTableView finish the selection update before scrolling it.
+                    DispatchQueue.main.async {
+                        if model.focusedID == id { proxy.scrollTo(id) }
                     }
-                    .overlay {
-                        if rows.count < 8 && model.resultIDs == nil && model.scanningVisibleList {
-                            SkeletonRows().padding(.top, 32 + CGFloat(rows.count) * 28)
-                        }
-                    }
-                    .onChange(of: model.focusedID) { _, id in
-                        if let id { proxy.scrollTo(id) }
-                    }
-            }
+                }
         }
     }
 
@@ -559,9 +582,12 @@ private struct ItemTable: View {
             return .handled
         }
         .overlay {
-            if rows.isEmpty && !model.scanningVisibleList {
-                Text(emptyText)
-                    .foregroundStyle(.secondary)
+            if rows.isEmpty {
+                if model.scanningVisibleList && model.resultIDs == nil {
+                    SkeletonRows().padding(.top, 26)
+                } else {
+                    Text(emptyText).foregroundStyle(.secondary)
+                }
             }
         }
     }
@@ -684,12 +710,12 @@ private struct ItemTable: View {
 
     private func check(_ item: Item) -> some View {
         TriStateCheckbox(state: item.selection, label: L("\(item.name) 정리 대상", "Clean up \(item.name)")) {
-            if model.highlightedRows.count > 1, model.highlightedRows.contains(item.id) {
+            if model.canSelect(item), model.highlightedRows.count > 1, model.highlightedRows.contains(item.id) {
                 model.setRowChecks(model.highlightedRows, to: item.selection != .all)
             } else { model.toggle(item.id) }
         }
             .fixedSize()
-            .disabled(!model.canSelect(item))
+            .disabled(!model.canPersonSelect(item))
     }
 
     private func name(_ item: Item) -> some View {
@@ -780,6 +806,9 @@ private struct SelectionHeader: NSViewRepresentable {
                 }
                 guard let table = findTable(content), let header = table.headerView else { return }
                 if button.superview !== header {
+                    // All inventory cells are single-line. Avoid measuring them during a table update.
+                    table.usesAutomaticRowHeights = false
+                    table.rowHeight = max(table.rowHeight, 24)
                     button.allowsMixedState = true
                     button.target = self
                     button.action = #selector(clicked)
@@ -798,42 +827,26 @@ private struct SelectionHeader: NSViewRepresentable {
     }
 }
 
-/// 일부만 담긴 상태(–)를 보여줘야 해서 SwiftUI Toggle 대신 AppKit 체크박스를 쓴다.
-private struct TriStateCheckbox: NSViewRepresentable {
+private struct TriStateCheckbox: View {
     let state: Item.Selection
     let label: String
     let action: () -> Void
 
-    func makeCoordinator() -> Coordinator { Coordinator() }
-
-    func makeNSView(context: Context) -> NSButton {
-        let button = NSButton(checkboxWithTitle: "", target: context.coordinator, action: #selector(Coordinator.clicked))
-        button.allowsMixedState = true
-        return button
-    }
-
-    func updateNSView(_ button: NSButton, context: Context) {
-        context.coordinator.view = self
-        button.state = nsState
-        button.setAccessibilityLabel(label)
-    }
-
-    private var nsState: NSControl.StateValue {
-        switch state {
-        case .none: .off
-        case .partial: .mixed
-        case .all: .on
+    var body: some View {
+        let (icon, value) = switch state {
+        case .none: ("square", L("선택 안 함", "Unchecked"))
+        case .partial: ("minus.square.fill", L("일부 선택", "Partially checked"))
+        case .all: ("checkmark.square.fill", L("선택함", "Checked"))
         }
-    }
-
-    final class Coordinator: NSObject {
-        var view: TriStateCheckbox?
-
-        @objc func clicked(_ sender: NSButton) {
-            // 버튼이 스스로 바꾼 상태는 버리고, 모델이 정한 상태를 다시 받는다.
-            if let view { sender.state = view.nsState }
-            view?.action()
+        Button(action: action) {
+            Image(systemName: icon)
+                .foregroundStyle(state == .none ? AnyShapeStyle(.secondary) : AnyShapeStyle(.tint))
+                .frame(width: 18, height: 18)
+                .contentShape(Rectangle())
         }
+        .buttonStyle(.borderless)
+        .accessibilityLabel(label)
+        .accessibilityValue(value)
     }
 }
 
@@ -841,28 +854,21 @@ private struct TriStateCheckbox: NSViewRepresentable {
 private struct Detail: View {
     @Bindable var model: Model
     @Binding var preview: URL?
+    let item: Item
 
     var body: some View {
-        Group {
-            if let item = model.focused, let index = model.index(of: item.id) {
+        VStack(spacing: 0) {
+            header(item)
+            ScrollView {
                 VStack(spacing: 0) {
-                    header(item)
-                    ScrollView {
-                        VStack(spacing: 0) {
-                            ForEach(model.items[index].paths) { entry in
-                                PathRow(model: model, item: item, entry: entry, preview: $preview)
-                            }
-                        }
-                        .padding(.bottom, 8)
+                    ForEach(item.paths) { entry in
+                        PathRow(model: model, item: item, entry: entry, preview: $preview)
                     }
                 }
-            } else {
-                Text(L("항목을 고르면 그 항목의 경로가 여기에 표시됩니다.", "Select an item to see its paths here."))
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .padding(.bottom, 8)
             }
         }
-        .frame(height: min(170, 64 + CGFloat(model.focused?.paths.count ?? 0) * 29))
+        .frame(height: min(170, 64 + CGFloat(item.paths.count) * 29))
         .background(Surface.secondary, ignoresSafeAreaEdges: [])
     }
 
@@ -924,6 +930,9 @@ private struct Detail: View {
         case .leftovers:
             return (L("이 번들 ID의 앱을 찾지 못했습니다 · 마지막 변경 ", "No app found for this bundle ID · last changed ") + changed,
                     L("명령줄 도구나 다른 곳에 설치된 앱이 쓰는 것일 수 있습니다. 확실한 것만 직접 고르세요.", "A command-line tool or an app installed elsewhere may still use it. Check only what you're sure about."))
+        case .aiStorage:
+            return (L("안에 든 파일이 마지막으로 바뀐 날 · ", "Last change to a file inside · ") + changed,
+                    L("앱이 다시 만드는 캐시입니다. 주의 문구를 읽고 직접 고르세요.", "The app rebuilds this cache. Read the caution, then decide."))
         case .files:
             return (L("마지막으로 바뀐 날 · ", "Last changed · ") + changed, L("미리 보기로 내용을 확인한 뒤 직접 고르세요.", "Check the contents with Quick Look, then decide."))
         default:
@@ -947,7 +956,7 @@ private struct PathRow: View {
                     .lineLimit(1)
                     .truncationMode(.middle)
             }
-            .disabled(!model.canSelect(item))
+            .disabled(!model.canPersonSelect(item, path: entry.path))
             if model.assistantPicks.contains(entry.path) {
                 Text(L("AI가 선택", "Checked by AI"))
                     .foregroundStyle(.secondary)
@@ -1000,7 +1009,9 @@ private struct ActionBar: View {
                     .disabled(chosen.isEmpty)
             }
             HStack {
-                Button(L("전체 체크", "Check All")) { model.setReviewChecks(Set(rows.map(\.path)), to: true) }.disabled(pending == 0)
+                Button(L("전체 체크", "Check All")) { model.setReviewChecks(Set(rows.map(\.path)), to: true) }
+                    .disabled(pending == 0)
+                    .help(L("AI 도구 캐시는 전체 체크에 들어가지 않습니다. 하나씩 직접 체크하세요.", "AI tool caches are left out of Check All. Check them one at a time."))
                 Button(L("전체 해제", "Uncheck All")) { model.setReviewChecks(Set(rows.map(\.path)), to: false) }.disabled(checked.isEmpty)
                 Spacer()
                 Text(L("선택 \(chosen.count)개 · \(sizeText(chosen.reduce(0) { $0 + $1.bytes }))   확인 대기 \(pending)개", "\(chosen.count) checked · \(sizeText(chosen.reduce(0) { $0 + $1.bytes }))   \(pending) waiting"))
@@ -1017,7 +1028,7 @@ private struct ActionBar: View {
                                    let b = rows.firstIndex(where: { $0.path == entry.path }) {
                                     let range = rows[min(a,b)...max(a,b)].filter { !Model.hasAncestor(of: $0.path, in: checked) }
                                     model.setReviewChecks(Set(range.map(\.path)), to: on)
-                                } else { model.setReviewChecks([entry.path], to: on) }
+                                } else { model.setReviewChecks([entry.path], to: on, direct: true) }
                                 anchor = entry.path
                             })) {
                                 Text(tildePath(entry.path)).lineLimit(1).truncationMode(.middle)
@@ -1172,11 +1183,7 @@ private struct UsageTable: View {
     @State private var selection: UsageRow.ID?
 
     var body: some View {
-        if model.usage.isEmpty && model.scanningVisibleList {
-            SkeletonRows()
-        } else {
-            table
-        }
+        table
     }
 
     private var table: some View {
@@ -1209,12 +1216,175 @@ private struct UsageTable: View {
             if let path = paths.first { reveal(path) }
         }
         .overlay {
-            if model.usage.isEmpty && !model.scanningVisibleList {
+            if model.usage.isEmpty && model.scanningVisibleList {
+                SkeletonRows().padding(.top, 26)
+            } else if model.usage.isEmpty {
                 Text(model.awaitsAccess(.usage) ? L("폴더 접근을 선택하면 조사를 시작합니다.", "Choose how to allow folder access to start scanning.") :
                         (model.isScanned(.usage) ? L("홈 폴더를 재지 못했습니다.", "Couldn't measure the home folder.") : L("조사 버튼을 눌러 용량을 확인하세요.", "Press Scan to measure usage.")))
                     .foregroundStyle(.secondary)
             }
         }
+    }
+}
+
+private struct AIStoragePrompt: View {
+    @State private var copied = false
+
+    private static let prompt = """
+        Review the completed AI Tool Storage scan in Dustoff. My priority is to keep all current work usable, including projects and conversations that I may reopen later. Look for disk space I can reclaim without losing work, interrupting a task, signing in again, or reinstalling anything.
+
+        1. Read Dustoff’s current AI Tool Storage scan results. If the scan is still running, wait for it to finish. If no results are available, ask me to run Scan in Dustoff.
+
+        2. Explain what is taking up space using the names, sizes, and reasons Dustoff provides. Report unreadable items as unmeasured. Keep total measured usage separate from the size of any items eligible for review.
+
+        3. Keep anything an active or paused project might need. This includes conversation history, login data, settings, project files, worktrees, Cowork task data and virtual machines, and local models or datasets that any project might use. Apply the same rule to shared data and anything whose purpose or owner is uncertain. A folder name containing “cache,” an old modification date, or an app being closed is insufficient evidence that the data is disposable.
+
+        4. Recommend a cache for manual review only if Dustoff explicitly marks that exact location as movable for the installed app version, the owner app and its helper processes are confirmed closed, and there is evidence that current work can resume normally after the cache is rebuilt. If any of these facts are missing, leave the item alone. List each eligible cache separately with its size, the reason it qualifies, and any expected effect such as a slower first launch or a download.
+
+        5. Leave all items unchecked. I will review and confirm any move to the macOS Trash myself in Dustoff. Use only Dustoff’s scan results. Do not open project files, read private data, run shell commands, or perform any cleanup.
+
+        If nothing meets these conditions, say “No items are verified for safe cleanup” and briefly explain the largest items I should keep. A result of zero cleanup candidates is acceptable.
+        """
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 10) {
+                Text(L("조사 후 아래 프롬프트를 복사해 오른쪽 대화창에 붙여 넣으세요.",
+                       "After scanning, copy the prompt below and paste it into the chat on the right."))
+                    .font(.callout)
+                Spacer(minLength: 8)
+                Button(copied ? L("복사됨", "Copied") : L("복사", "Copy"),
+                       systemImage: copied ? "checkmark" : "doc.on.doc") {
+                    NSPasteboard.general.clearContents()
+                    copied = NSPasteboard.general.setString(Self.prompt, forType: .string)
+                }
+                .controlSize(.small)
+                .fixedSize()
+                .help(L("영어 프롬프트 전체를 복사합니다.", "Copy the full English prompt."))
+            }
+            ScrollView {
+                Text(Self.prompt)
+                    .font(.caption)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(8)
+            }
+            .frame(height: 48)
+            .background(Surface.secondary, in: RoundedRectangle(cornerRadius: 6))
+        }
+        .padding(.horizontal, 20)
+        .padding(.vertical, 8)
+    }
+}
+
+/// AI 도구가 쓰는 공간. 위는 사람이 하나씩 골라 휴지통으로 옮길 수 있는 캐시, 아래는 용량만 보여주는 위치다.
+private struct AIStorageList: View {
+    let model: Model
+
+    var body: some View {
+        let all = model.inventoryRows(.aiStorage)
+        let caches = (model.resultIDs.map { ids in all.filter { ids.contains($0.id) } } ?? all).sorted { $0.total > $1.total }
+        if all.isEmpty && model.aiRows.isEmpty {
+            if model.scanningVisibleList {
+                SkeletonRows()
+            } else {
+                Text(model.isScanned(.aiStorage) ? L("이 Mac에서 AI 도구가 쓰는 저장공간을 찾지 못했습니다.", "No AI tool storage was found on this Mac.")
+                                                 : L("조사 버튼을 눌러 이 탭을 확인하세요.", "Press Scan to check this tab."))
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        } else {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    heading(L("정리할 수 있는 캐시", "Caches You Can Clear"),
+                            L("설치된 앱 버전에서 다시 만들어지는 것을 확인한 캐시만 나옵니다. 하나씩 직접 체크하세요. 휴지통으로 옮긴 파일은 휴지통을 비우기 전까지 공간을 차지합니다.",
+                              "Only caches verified to be rebuilt by the installed app version appear here. Check them one at a time. Files in the Trash keep using space until you empty it."))
+                    if caches.isEmpty {
+                        Text(L("지금 휴지통으로 옮길 수 있다고 검증된 캐시가 없습니다.", "No cache is verified as safe to move right now."))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 20).padding(.vertical, 8)
+                    }
+                    ForEach(caches) { item in
+                        let entry = item.paths[0]
+                        row(name: item.name, path: entry.path, note: entry.caution ?? "", size: sizeText(entry.bytes)) {
+                            Toggle(isOn: Binding(get: { entry.included }, set: { model.personSet(entry.path, in: item.id, to: $0) })) {
+                                Text(L("\(item.name) 정리 대상", "Clean up \(item.name)"))
+                            }
+                            .toggleStyle(.checkbox)
+                            .labelsHidden()
+                        }
+                    }
+                    if !model.aiRows.isEmpty {
+                        Divider().padding(.top, 8)
+                        heading(L("용량만 표시", "Size Only"),
+                                L("Dustoff에서 옮기지 않는 위치입니다. 고를 수 없고, 위의 전체 사용량에만 들어갑니다.",
+                                  "Dustoff doesn't move these locations. They can't be checked and only count toward the total above."))
+                        ForEach(model.aiRows) { entry in
+                            row(name: entry.name, path: entry.path, note: [entry.reason, entry.caution].compactMap { $0 }.joined(separator: "\n"),
+                                size: size(entry)) { EmptyView() }
+                        }
+                        guide
+                    }
+                }
+                .padding(.bottom, 12)
+            }
+        }
+    }
+
+    private func size(_ row: AIStorage.Row) -> String {
+        switch row.measure {
+        case .bytes(let bytes): sizeText(bytes)
+        case .unreadable: L("읽지 못함", "Unreadable")
+        case .notFollowed: L("재지 않음", "Not measured")
+        }
+    }
+
+    private func heading(_ title: String, _ note: String) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(title).font(.headline)
+            Text(note).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.horizontal, 20).padding(.top, 14).padding(.bottom, 6)
+    }
+
+    private func row(name: String, path: String, note: String, size: String, @ViewBuilder check: () -> some View) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            check()
+            VStack(alignment: .leading, spacing: 2) {
+                Text(name)
+                Text(tildePath(path)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle).textSelection(.enabled)
+                Text(note).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 12)
+            Text(size).monospacedDigit().fontWeight(.medium)
+            Button(L("Finder에서 보기", "Show in Finder"), systemImage: "folder") { reveal(path) }
+                .labelStyle(.iconOnly)
+                .buttonStyle(.borderless)
+                .help(L("Finder에서 보기", "Show in Finder"))
+        }
+        .padding(.horizontal, 20).padding(.vertical, 7)
+    }
+
+    /// 모델은 각 도구의 명령으로 직접 관리한다. Dustoff는 이 명령을 실행하지 않는다.
+    private var guide: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(L("모델을 직접 관리하려면", "To Manage Models Yourself")).font(.headline)
+            Text(L("터미널에서 각 도구의 명령을 씁니다. 이 명령으로 지운 것은 휴지통을 거치지 않아 되돌릴 수 없습니다. Dustoff는 이 명령을 실행하지 않습니다.",
+                   "Use each tool's own commands in Terminal. What they remove skips the Trash and can't be restored. Dustoff never runs these commands."))
+                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            ForEach([
+                ("ollama list", L("받아 둔 Ollama 모델 보기", "List downloaded Ollama models")),
+                ("ollama rm <model>", L("Ollama 모델 하나 지우기", "Remove one Ollama model")),
+                ("hf cache ls", L("Hugging Face Hub 저장소 보기", "List Hugging Face Hub storage")),
+                ("hf cache rm <repo> --dry-run", L("지워질 대상만 미리 보기(실제로 지우지 않음)", "Preview what would be removed (removes nothing)")),
+            ], id: \.0) { command, meaning in
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    Text(command).font(.system(.body, design: .monospaced)).textSelection(.enabled)
+                    Text(meaning).foregroundStyle(.secondary)
+                }
+            }
+        }
+        .padding(.horizontal, 20).padding(.top, 14)
     }
 }
 

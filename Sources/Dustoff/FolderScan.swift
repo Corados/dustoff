@@ -130,22 +130,26 @@ enum FolderScan {
         return "~" + path.dropFirst(home.count)
     }
 
-    static func inventory(home: URL, days: Int, minimumBytes: Int64, external: Bool = false, issue: (String) -> Void,
-                          progress: (ScanProgress) -> Void) -> (items: [Item], index: FileIndex) {
-        let result = scan(home: home, days: days, minimumBytes: minimumBytes, from: nil, buildIndex: true, external: external,
+    /// `skipping`의 폴더는 들어가지 않고, 그 폴더를 품은 상위 폴더도 후보로 내놓지 않는다.
+    static func inventory(home: URL, days: Int, minimumBytes: Int64, external: Bool = false, skipping: Set<FileID> = [],
+                          issue: (String) -> Void, progress: (ScanProgress) -> Void) -> (items: [Item], index: FileIndex) {
+        let result = scan(home: home, days: days, minimumBytes: minimumBytes, from: nil, buildIndex: true, external: external, skipping: skipping,
                           issue: issue, progress: progress)
         return (result.items, result.index)
     }
 
     private static func scan(home: URL, days: Int, minimumBytes: Int64, from start: String?, buildIndex: Bool = false, external: Bool = false,
+                             skipping: Set<FileID> = [],
                              issue: (String) -> Void, progress: (ScanProgress) -> Void) -> (items: [Item], tree: Subtree, index: FileIndex) {
         var index = FileIndex()
         let cutoff = Date.now.addingTimeInterval(-Double(days) * 86_400)
         let homePath = home.standardizedFileURL.path
+        // 홈 자체는 시스템이 지정한 출발점이다. 결과에는 사용자가 아는 홈 경로를 남긴다.
+        let rootPath = external ? homePath : home.resolvingSymlinksInPath().path
         let displayHome = external ? nil : homePath
-        guard !PhotoLibrary.excludesPath(homePath) else { return ([], .excluded, index) }
+        guard !PhotoLibrary.excludesPath(homePath), !PhotoLibrary.excludesPath(rootPath) else { return ([], .excluded, index) }
         var root = stat()
-        guard lstat(homePath, &root) == 0 else {
+        guard lstat(rootPath, &root) == 0 else {
             issue(homePath)
             return ([], .excluded, index)
         }
@@ -174,12 +178,14 @@ enum FolderScan {
                     progress(position)
                 }
             }
+            let diskPath = depth == 0 ? rootPath : path
             var info = stat()
-            guard lstat(path, &info) == 0 else {
+            guard lstat(diskPath, &info) == 0 else {
                 issue(path)
                 return .excluded
             }
             guard info.st_dev == root.st_dev, info.st_flags & UInt32(SF_DATALESS | SF_FIRMLINK) == 0 else { return .excluded }
+            if !skipping.isEmpty, skipping.contains(FileID(info)) { return .excluded }
 
             if depth > 0 && (name.hasPrefix(".") || info.st_flags & UInt32(UF_HIDDEN) != 0) { return .excluded }
             let bytes = info.st_blocks * 512
@@ -209,7 +215,7 @@ enum FolderScan {
                       !cloudNames.contains(where: { lower == $0 || lower.hasPrefix($0 + " ") || lower.hasPrefix($0 + "-") })
                 else { return .excluded }
             }
-            let url = URL(fileURLWithPath: path, isDirectory: true)
+            let url = URL(fileURLWithPath: diskPath, isDirectory: true)
             do {
                 let flags = try url.resourceValues(forKeys: [.isPackageKey, .isUbiquitousItemKey, .isHiddenKey])
                 guard flags.isPackage != true, flags.isUbiquitousItem != true, flags.isHidden != true else { return .excluded }
@@ -217,7 +223,7 @@ enum FolderScan {
                 issue(path)
                 return .excluded
             }
-            guard let children = DirectoryEntries.names(at: path, issue: issue) else { return .excluded }
+            guard let children = DirectoryEntries.names(at: diskPath, issue: issue) else { return .excluded }
             guard syncMarkers.isDisjoint(with: children) else { return .excluded }
 
             var tree = Subtree(bytes: bytes)

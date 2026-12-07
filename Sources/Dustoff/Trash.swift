@@ -69,6 +69,10 @@ enum Trash {
         let fileID: FileID?
         /// 스캔한 뒤 내용이 달라졌는지 다시 확인한다. 달라졌으면 옮기지 않는다.
         var changed: () -> Bool = { false }
+        /// 옮기기 직전에 따로 확인할 조건(예: 캐시를 쓰는 앱이 켜져 있는지). 이유를 돌려주면 옮기지 않는다.
+        var blocked: () -> Refusal? = { nil }
+        /// AI 도구의 캐시. 이 표시가 없으면 캐시 경로는 옮기지 않고, 있으면 실제로 옮기는 바로 그 순간에 한 번 더 검사한다.
+        var aiCache = false
     }
 
     /// 한 항목에서 고른 경로들. `app`이 있으면 옮기기 직전에 실행 중인지 다시 확인하고,
@@ -84,6 +88,8 @@ enum Trash {
         /// 휴지통 안의 위치. 되돌릴 때 쓴다.
         let trashed: URL?
         var volume: StorageVolume?
+        /// AI 캐시만 해당: 되돌릴 때 이 홈에서 원래 자리까지가 여전히 진짜 폴더인지 확인한다.
+        var guardedHome: String?
     }
 
     struct Failure: Equatable {
@@ -103,7 +109,7 @@ enum Trash {
     /// 스캔 결과를 믿지 않고, 이 경로를 옮겨도 되는지 처음부터 다시 판단한다.
     /// 스캔이 만들 수 없는 경로는 전부 거절한다.
     static func refusal(_ path: String, home: String, volume: StorageVolume? = nil) -> Refusal? {
-        guard !PhotoLibrary.excludesPath(path) else { return .notAllowed }
+        guard !PhotoLibrary.excludesPath(path), !AIStorage.protects(path, home: home) else { return .notAllowed }
         if let volume, !volume.isMounted { return .volumeUnavailable }
         let root: String?
         if let volume { root = path.hasPrefix(volume.url.path + "/") ? volume.url.path : nil }
@@ -146,8 +152,12 @@ enum Trash {
 
     private static func verdict(_ target: Target, home: String, volume: StorageVolume?) -> Refusal? {
         if let reason = refusal(target.path, home: home, volume: volume) { return reason }
-        guard let scanned = target.fileID, FileID(target.path) == scanned, !target.changed() else { return .changed }
-        return nil
+        // 캐시 경로는 AI 저장공간 조사가 만든 대상만 옮긴다. 다른 조사가 같은 경로를 내놓아도 거절한다.
+        if AIStorage.cache(at: target.path, home: home) != nil, !target.aiCache { return .notAllowed }
+        guard let scanned = target.fileID, FileID(target.path) == scanned else { return .changed }
+        // 내용을 다시 재는 데는 시간이 걸린다. 앱이 켜졌는지는 그 뒤, 옮기기 바로 전에 본다.
+        if target.changed() { return .changed }
+        return target.blocked()
     }
 
     static func move(_ groups: [Group], home: String, isRunning: (String) -> Bool = { _ in false },
@@ -167,8 +177,11 @@ enum Trash {
         for group in groups {
             let running = group.app.map(isRunning) ?? false
             var appFailed = false
-            for path in group.targets.map(\.path) where seen.insert(path).inserted {
+            for target in group.targets where seen.insert(target.path).inserted {
+                let path = target.path
                 var reason = running ? Refusal.running : appFailed ? .appNotMoved : refused[path]
+                // 앞의 항목을 옮기는 동안 앱이 켜졌거나 경로가 바뀌었을 수 있다.
+                if reason == nil, target.aiCache { reason = verdict(target, home: home, volume: group.volume) }
                 if reason == nil {
                     // 함께 고른 상위 폴더가 있으면 그 폴더와 같이 옮겨진다.
                     if valid.contains(where: { path.hasPrefix($0 + "/") }) { continue }
@@ -177,7 +190,8 @@ enum Trash {
                         continue
                     }
                     do {
-                        outcome.moved.append(Moved(original: path, trashed: try mover(URL(fileURLWithPath: path)), volume: group.volume))
+                        outcome.moved.append(Moved(original: path, trashed: try mover(URL(fileURLWithPath: path)), volume: group.volume,
+                                                   guardedHome: target.aiCache ? home : nil))
                     } catch {
                         // 관리자 소유 앱은 다른 폴더로 옮길 권한이 없다. Finder는 인증을 거쳐 옮길 수 있으므로 따로 알린다.
                         let code = (error as NSError).code
@@ -206,6 +220,10 @@ enum Trash {
                 }
             }
             guard let trashed = item.trashed else { return Failure(path: item.original, reason: .missing) }
+            // 원래 자리의 상위 폴더가 링크로 바뀌었으면 엉뚱한 곳에 되돌려 놓게 된다.
+            if let home = item.guardedHome, !AIStorage.isPlainDirectory((item.original as NSString).deletingLastPathComponent, under: home) {
+                return Failure(path: item.original, reason: .changed)
+            }
             do {
                 try FileManager.default.moveItem(at: trashed, to: URL(fileURLWithPath: item.original))
                 return nil

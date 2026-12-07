@@ -63,8 +63,10 @@ enum AppInventory {
         let shared = L("다른 앱과 공유될 수 있음", "May be shared with other apps")
         // 번들 ID가 정확히 맞아도 문서나 데이터베이스가 들어 있을 수 있는 곳이다.
         let data = L("앱 데이터일 수 있음", "May hold app data")
+        let home = library.deletingLastPathComponent().path
         func append(_ url: URL, caution: String?) {
-            guard !Task.isCancelled, let type = kind(url, issue: issue),
+            // AI 도구의 프로필 폴더에는 로그인과 작업 데이터가 들어 있다. 앱 관련 파일로 통째로 내놓지 않는다.
+            guard !Task.isCancelled, !AIStorage.protects(url.path, home: home), let type = kind(url, issue: issue),
                   type == S_IFREG || type == S_IFDIR,
                   var entry = measure(url, issue: issue) else { return }
             entry.caution = caution
@@ -136,32 +138,62 @@ enum AppInventory {
     }
 
     /// Physical traversal counts allocated 512-byte blocks once per inode on this volume.
-    static func measure(_ url: URL, issue: (String) -> Void) -> PathEntry? {
-        let root = url.standardizedFileURL.path
+    /// AI 저장공간은 허용된 폴더를 열어 넘긴다. 경로는 표시와 서명에만 쓰고 다른 볼륨은 측정 실패로 본다.
+    static func measure(_ url: URL, openedDirectory: Int32? = nil, issue: (String) -> Void) -> PathEntry? {
+        let strict = openedDirectory != nil
+        let root = strict ? url.path : url.standardizedFileURL.path
         guard !PhotoLibrary.excludesPath(root) else { return nil }
+        let parent = openedDirectory ?? AT_FDCWD
+        let name = strict ? "." : root
         var rootInfo = stat()
-        guard lstat(root, &rootInfo) == 0 else { issue(root); return nil }
+        guard fstatat(parent, name, &rootInfo, AT_SYMLINK_NOFOLLOW) == 0 else { issue(root); return nil }
         var bytes: Int64 = 0
         var linkedBytes: Int64 = 0
         var newest: Date?
         var hardLinks = Set<ino_t>()
+        // strict일 때만: 안에 든 모든 항목의 이름·크기·변경 시각을 합친 값. 순서와 무관하게 더한다.
+        var signature: UInt64 = 0
+        func sign(_ path: String, _ info: stat) {
+            var hash: UInt64 = 14_695_981_039_346_656_037
+            func mix(_ value: UInt64) {
+                for shift in stride(from: 0, to: 64, by: 8) { hash = (hash ^ ((value >> UInt64(shift)) & 0xff)) &* 1_099_511_628_211 }
+            }
+            for byte in path.dropFirst(root.count).utf8 { hash = (hash ^ UInt64(byte)) &* 1_099_511_628_211 }
+            mix(UInt64(info.st_ino)); mix(UInt64(bitPattern: Int64(info.st_size))); mix(UInt64(info.st_mode))
+            mix(UInt64(bitPattern: Int64(info.st_mtimespec.tv_sec))); mix(UInt64(bitPattern: Int64(info.st_mtimespec.tv_nsec)))
+            signature &+= hash
+        }
 
-        func count(_ path: String, info: stat) -> Bool {
+        func count(_ path: String, parent: Int32, name: String, info: stat) -> Bool {
             guard !Task.isCancelled else { return false }
-            if info.st_dev != rootInfo.st_dev { return true }
+            if info.st_dev != rootInfo.st_dev { return !strict }
+            if strict { sign(path, info) }
+            let time = info.st_mtimespec
+            let modified = Date(timeIntervalSince1970: Double(time.tv_sec) + Double(time.tv_nsec) / 1e9)
             if info.st_mode & S_IFMT == S_IFDIR {
-                guard let names = DirectoryEntries.names(at: path, issue: issue) else { return false }
+                if strict, newest.map({ modified > $0 }) ?? true { newest = modified }
+                guard let directory = DirectoryEntries.openDirectory(name, at: parent) else { issue(path); return false }
+                defer { closedir(directory) }
+                let fd = dirfd(directory)
+                var opened = stat()
+                guard fstat(fd, &opened) == 0, FileID(opened) == FileID(info),
+                      let names = DirectoryEntries.names(in: directory) else { issue(path); return false }
                 // Do not propose moving a parent folder that contains a photo library.
                 for name in names {
                     guard !Task.isCancelled, !PhotoLibrary.excludes(name, in: path) else { return false }
                     let child = path + "/" + name
                     var childInfo = stat()
-                    guard lstat(child, &childInfo) == 0 else { issue(child); return false }
-                    guard count(child, info: childInfo) else { return false }
+                    guard fstatat(fd, name, &childInfo, AT_SYMLINK_NOFOLLOW) == 0 else { issue(child); return false }
+                    guard count(child, parent: fd, name: name, info: childInfo) else { return false }
+                }
+                if strict {
+                    // 하위 폴더가 교체되거나 열거 중 항목이 바뀌었으면 이전 트리의 합계를 버린다.
+                    var current = stat()
+                    guard fstatat(parent, name, &current, AT_SYMLINK_NOFOLLOW) == 0, FileID(current) == FileID(info),
+                          current.st_mtimespec.tv_sec == info.st_mtimespec.tv_sec,
+                          current.st_mtimespec.tv_nsec == info.st_mtimespec.tv_nsec else { issue(path); return false }
                 }
             } else {
-                let time = info.st_mtimespec
-                let modified = Date(timeIntervalSince1970: Double(time.tv_sec) + Double(time.tv_nsec) / 1e9)
                 if newest.map({ modified > $0 }) ?? true { newest = modified }
                 if info.st_nlink > 1, !hardLinks.insert(info.st_ino).inserted {
                     linkedBytes += info.st_blocks * 512
@@ -172,7 +204,8 @@ enum AppInventory {
             return true
         }
 
-        guard count(root, info: rootInfo), !Task.isCancelled else { return nil }
-        return PathEntry(path: root, bytes: bytes, fileID: FileID(rootInfo), modified: newest, linkedBytes: linkedBytes)
+        guard count(root, parent: parent, name: name, info: rootInfo), !Task.isCancelled else { return nil }
+        return PathEntry(path: root, bytes: bytes, fileID: FileID(rootInfo), modified: newest, linkedBytes: linkedBytes,
+                         signature: strict ? signature : nil)
     }
 }
